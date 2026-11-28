@@ -57,6 +57,7 @@ Windows： 在終端機（Terminal）執行 powercfg /change standby-timeout-ac 
 開啟 **VitaTranslate Manager**。啟用想翻譯的遊戲。
 按「套用設定」。
 重開遊戲。
+![02-manager](docs/screenshots/readme/02-manager.webp)
 
 
 ## 6. 翻譯
