@@ -1,0 +1,10 @@
+Third-party attribution
+
+VitaSDK: https://github.com/vitasdk (individual component licenses apply).
+taiHEN: https://github.com/yifanlu/taiHEN (MIT; see taiHEN.txt).
+BearSSL 0.6: https://bearssl.org/ (MIT; see BearSSL.txt).
+Rubi for Vita: https://github.com/bee-san/Rubi_for_vita (research reference; EUPL-1.2; provenance review pending).
+Python dependencies: see their upstream licenses.
+System fonts are provided by the installed operating system.
+Groq is an external API service.
+No project-wide redistribution license is asserted here.

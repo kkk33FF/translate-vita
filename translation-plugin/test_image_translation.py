@@ -1,0 +1,69 @@
+"""Offline image-only tests: no Groq calls or real credentials."""
+import base64
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image
+from fastapi import HTTPException
+import server
+import prompt_store
+
+
+class ImageTranslationTest(unittest.TestCase):
+    def test_custom_prompt_hot_reload_and_reset(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(server,'PRIVATE',Path(d)), patch.object(server,'settings',return_value={'provider':'groq'}), patch.object(server,'upstream',return_value={'translation':'你好。','translation_status':'translated'}) as call:
+            server.analyze(self.request())
+            self.assertEqual(call.call_args.args[1],prompt_store.DEFAULT_PROMPT)
+            prompt_store.save(Path(d),'請翻譯成台灣繁體中文。')
+            server.analyze(self.request())
+            self.assertEqual(call.call_args.args[1],'請翻譯成台灣繁體中文。')
+            with self.assertRaises(ValueError):prompt_store.save(Path(d),'   ')
+            with self.assertRaises(ValueError):prompt_store.save(Path(d),'x'*6001)
+            self.assertEqual(prompt_store.load(Path(d)),'請翻譯成台灣繁體中文。')
+            prompt_store.reset(Path(d))
+            server.analyze(self.request())
+            self.assertEqual(call.call_args.args[1],prompt_store.DEFAULT_PROMPT)
+
+    def request(self, **options):
+        buf=io.BytesIO()
+        Image.new('L',(80,40),128).save(buf,format='PNG')
+        return server.Analyze(image_base64=base64.b64encode(buf.getvalue()).decode(),**options)
+
+    def test_legacy_mode_and_image_mode_are_identical(self):
+        with patch.object(server,'settings',return_value={'provider':'groq'}), patch.object(server,'upstream',return_value={'translation':'你好。','translation_status':'translated'}) as call:
+            for mode in ('ocr','image'):
+                result=server.analyze(self.request(input_mode=mode,regions=[server.Region(bbox=[10,5,20,15])]))
+                self.assertEqual(result['mode'],'image')
+                self.assertEqual(result['translation_requests'],1)
+                self.assertEqual(result['regions'][0]['translation'],'你好。')
+                data=call.call_args.args[4].split(',',1)[1]
+                with Image.open(io.BytesIO(base64.b64decode(data))) as im:
+                    self.assertEqual(im.size,(40,30))
+            self.assertEqual(call.call_count,2)
+
+    def test_capture_only_does_not_call_ai(self):
+        with patch.object(server,'upstream') as call:
+            result=server.analyze(self.request(translate=False))
+            self.assertEqual(result['translation_requests'],0)
+            call.assert_not_called()
+
+    def test_bad_region_rejected(self):
+        with patch.object(server,'settings',return_value={'provider':'groq'}), patch.object(server,'upstream') as call:
+            with self.assertRaises(HTTPException):server.analyze(self.request(regions=[server.Region(bbox=[79,0,20,20])]))
+            call.assert_not_called()
+
+    def test_multimodal_request_and_routing(self):
+        cfg={'provider':'groq','base_url':'https://api.groq.com/openai/v1','model':'qwen/qwen3.8-27b','api_key':'dummy','timeout_seconds':45}
+        class Response:
+            def raise_for_status(self):pass
+            def json(self):return {'choices':[{'finish_reason':'stop','message':{'content':'你好。'}}]}
+        with patch.object(server.groq_admin,'reserve',return_value=('dummy-routed',1)), patch.object(server.groq_admin,'finish'),patch.object(server.groq_admin,'record'),patch.object(server.requests,'post',return_value=Response()) as post:
+            result=server.upstream(cfg,server.IMAGE_PROMPT,{},'low','data:image/png;base64,dummy')
+            self.assertEqual(result['translation'],'你好。')
+            self.assertEqual(post.call_args.kwargs['headers']['Authorization'],'Bearer dummy-routed')
+            self.assertEqual(post.call_args.kwargs['json']['messages'][1]['content'][1]['type'],'image_url')
+            self.assertFalse(post.call_args.kwargs['allow_redirects'])
+
+if __name__=='__main__':unittest.main()

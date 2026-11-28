@@ -1,0 +1,867 @@
+/* Experimental, game-only USER plugin. No OCR, kernel or Shell hooks.
+ * Inspired by Rubi's in-game capture design; independently implemented.
+ * Manual capture only: in-game touch UI, plus the existing remote test command.
+ * No game button combinations, no periodic image capture.
+ * Prototype: uses the game's currently displayed framebuffer; a game may change buffers
+ * concurrently. The address/range checks reduce risk but do not pin a game allocation.
+ */
+#include <psp2/display.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/kernel/modulemgr.h>
+#include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/net/net.h>
+#include <psp2/sysmodule.h>
+#include <psp2/touch.h>
+#include <psp2/appmgr.h>
+#include <taihen.h>
+#include <stdint.h>
+#include "capture_protocol.h"
+#ifndef PSV_DESKTOP
+#include "private_config.h"
+#endif
+#include "panel_protocol.h"
+#include "layout.h"
+#include "prefs.h"
+#include "render_guard.h"
+#include "ui_labels.h"
+#ifdef PSV_REMOTE
+#include <psp2/kernel/rng.h>
+#include <bearssl.h>
+#ifdef PSV_DESKTOP
+#include "network_config.h"
+static VtcNetworkConfig network;
+/* Export substitutes this one reserved slot in our own generic user plugin.
+ * No Groq key or manager-admin capability is embedded. Volatile prevents
+ * compiler folding of the placeholder bytes. */
+static const volatile VtcNetworkConfig embedded_network = {
+    .magic={'V','T','Z','0'},.host="VITATRANSLATE_PAIRING_SLOT_2026_V1"
+};
+static int network_ready;
+static int prepare_network(void){
+    const volatile unsigned char *src=(const volatile unsigned char*)&embedded_network;
+    unsigned char *dst=(unsigned char*)&network;
+    for(unsigned i=0;i<sizeof(network);i++)dst[i]=src[i];
+    if(vtc_network_valid(&network)==0)return 0;
+    return vtc_network_load("ux0:data/vitatranslate-network.bin",&network);
+}
+#define VTC_TOKEN network.token
+#define REMOTE_HOST network.host
+#define REMOTE_PORT (((unsigned)network.port[0]<<8)|network.port[1])
+#define VTC_PORT REMOTE_PORT
+#define remote_point network.point
+#else
+#include "remote_config.h"
+#endif
+#define VTC_TIMEOUT 24000000u
+#else
+#define VTC_TIMEOUT 5000000u
+#endif
+
+/* Compiler-generated zeroing without using or initializing the game's libc heap. */
+void *memset(void *dst,int value,size_t n) {
+    volatile uint8_t *p=(volatile uint8_t*)dst;
+    while(n--)*p++=(uint8_t)value;
+    return dst;
+}
+#ifdef PSV_REMOTE
+/* Freestanding routines required by BearSSL. No libc or game heap. */
+void *memcpy(void *dst,const void *src,size_t n){
+    uint8_t *d=dst;const uint8_t *s=src;
+    for(size_t i=0;i<n;i++)d[i]=s[i];
+    return dst;
+}
+void *memmove(void *dst,const void *src,size_t n){
+    uint8_t *d=dst;const uint8_t *s=src;
+    if((uintptr_t)d<=(uintptr_t)s){for(size_t i=0;i<n;i++)d[i]=s[i];}
+    else while(n){n--;d[n]=s[n];}
+    return dst;
+}
+int memcmp(const void *a,const void *b,size_t n){
+    const uint8_t *x=a,*y=b;
+    for(size_t i=0;i<n;i++)if(x[i]!=y[i])return (int)x[i]-(int)y[i];
+    return 0;
+}
+size_t strlen(const char *s){size_t n=0;while(s[n])n++;return n;}
+#endif
+
+static volatile int running;
+static SceUID worker=-1, net_pool=-1;
+static int owned_net;
+static uint32_t stage;
+static int32_t stage_rc;
+static uint32_t last_job;
+/* Game-budget only: 4 packed pages (62,208 B) plus one staging buffer. */
+static uint8_t panel[VTC_PANEL_PAGES*PREF_PAGE_BYTES];
+static uint8_t incoming[VTC_PANEL_PAGES*PREF_PAGE_BYTES];
+static unsigned pages,page;
+static unsigned rendered_w,rendered_h,rendered_font;
+static volatile int ui_state; /* 0 idle, 1 working, 2 result, 3 error, 4 clean capture */
+static volatile int touch_request,cancel_request,drawn,ui_enabled;
+static volatile uint32_t clean_frames;
+static SceKernelLwMutexWork panel_lock,touch_lock;
+static int locks_ready;
+static tai_hook_ref_t display_ref,peek_ref,read_ref;
+static SceUID display_hook=-1,peek_hook=-1,read_hook=-1;
+static uint8_t owner[256],active[256];
+static uint64_t touch_stamp;
+static int touch_initialized;
+static VtcLayout layout={880,16,0,0,0,0},draft;
+static VtcPrefs prefs=PREF_DEFAULT,prefs_origin;
+static volatile int menu;
+/* Protected by touch_lock; 64-bit deadline must not be read unlocked on ARM. */
+static uint64_t reflow_deadline;
+static unsigned render_busy;
+static VtcFrameGate frame_gate;
+static uint64_t outline_stamp;
+static VtcPrefs outline_prefs;
+static int outline_active;
+static volatile int selecting;
+static volatile unsigned settings_revision,settings_saved;
+static char title_id[12];
+static int gesture=-1,gesture_x,gesture_y,gesture_last_x,gesture_last_y,dragging;
+static unsigned gesture_kind;
+static uint64_t gesture_start;
+static VtcLayout gesture_origin;
+
+/* Callers hold touch_lock. Capture worker and display use coherent snapshots. */
+static void request_reflow(void){reflow_deadline=(uint64_t)sceKernelGetSystemTimeWide()+VTC_REFLOW_DELAY_US;}
+static void clear_reflow(void){reflow_deadline=0;}
+static int take_reflow(void){
+    int due=0;
+    if(sceKernelLockLwMutex(&touch_lock,1,0)>=0){
+        if(ui_enabled&&ui_state==2&&vtc_reflow_due((uint64_t)sceKernelGetSystemTimeWide(),reflow_deadline,gesture>=0,menu)){
+            clear_reflow();due=1;
+        }
+        sceKernelUnlockLwMutex(&touch_lock,1);
+    }
+    return due;
+}
+static void gesture_begin(unsigned id,unsigned kind,int x,int y,uint64_t stamp){
+    if(gesture>=0)return;
+    gesture=(int)id;gesture_kind=kind;gesture_x=gesture_last_x=x;gesture_y=gesture_last_y=y;
+    gesture_start=stamp;gesture_origin=layout;prefs_origin=prefs;dragging=0;draft=layout;
+}
+static void gesture_move(unsigned id,int x,int y,uint64_t stamp){
+    if(gesture!=(int)id)return;
+    gesture_last_x=x;gesture_last_y=y;
+    if(gesture_kind==2 && ui_state!=1 && ui_state!=4 && !selecting){
+        if(stamp-gesture_start>=VTC_HOLD_US)dragging=1;
+        if(dragging)layout=layout_move(gesture_origin,(int)gesture_origin.bx+x-gesture_x,(int)gesture_origin.by+y-gesture_y);
+    }
+    if(gesture_kind==5 && selecting)draft=layout_box(layout,gesture_x,gesture_y,x,y);
+    if(gesture_kind==6 && ui_state==2) prefs=prefs_move(prefs_origin,(int)prefs_origin.px+x-gesture_x,(int)prefs_origin.py+y-gesture_y);
+    if(gesture_kind==7 && ui_state==2) prefs=prefs_resize(prefs_origin,(int)prefs_origin.pw+x-gesture_x,(int)prefs_origin.ph+y-gesture_y);
+}
+
+static void touch_action(unsigned who){
+    if(who==2){
+        if(ui_state==1 || ui_state==4){cancel_request=1;}
+        else if(ui_state==0 || ui_state==2 || ui_state==3){touch_request=1;}
+    }else if(who==8 && ui_state==2){
+        ui_state=0;clear_reflow();
+    }else if(who==3 && ui_state==2){
+        if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+            if(pages)page=(page+1)%pages;
+            sceKernelUnlockLwMutex(&panel_lock,1);
+        }
+    }
+}
+/* The modal is fixed and uses explicit, generously sized touch targets. */
+static void menu_action(int x,int y){
+    if(vtc_inside(x,y,690,36,86,44)){menu=0;return;}
+    if(vtc_inside(x,y,218,92,340,44)){menu=0;selecting=1;draft=layout;ui_state=0;return;}
+    if(vtc_inside(x,y,570,92,180,44)){layout.x=layout.y=layout.w=layout.h=0;settings_revision++;return;}
+    for(unsigned i=0;i<4;i++)if(vtc_inside(x,y,402+i*88,200,82,44)){
+        prefs.effort=i;settings_revision++;return;
+    }
+    if(vtc_inside(x,y,548,254,90,48)&&prefs.font>16){prefs.font-=2;request_reflow();settings_revision++;return;}
+    if(vtc_inside(x,y,666,254,84,48)&&prefs.font<36){prefs.font+=2;request_reflow();settings_revision++;return;}
+    if(vtc_inside(x,y,548,310,202,44)){prefs.light=!prefs.light;settings_revision++;return;}
+    if(vtc_inside(x,y,218,364,532,44)){VtcPrefs p=PREF_DEFAULT;p.input=prefs.input;p.effort=prefs.effort;prefs=p;request_reflow();settings_revision++;}
+}
+static void gesture_end(unsigned id,uint64_t stamp){
+    if(gesture!=(int)id)return;
+    uint64_t held=stamp-gesture_start;
+    int dx=gesture_last_x-gesture_x,dy=gesture_last_y-gesture_y;
+    int moved=dx>12||dx<-12||dy>12||dy<-12;
+    if(gesture_kind==2){
+        if(dragging){settings_revision++;}
+        else if(!moved&&held<VTC_HOLD_US){
+            if(selecting)selecting=0;
+            else touch_action(2);
+        }
+    }else if(gesture_kind==4 && ui_state!=1 && ui_state!=4){
+        if(!moved&&selecting)selecting=0;
+        else if(!moved)menu=!menu;
+    }else if(gesture_kind==5 && selecting){
+        VtcLayout box=layout_box(layout,gesture_x,gesture_y,gesture_last_x,gesture_last_y);
+        if(box.w>=16&&box.h>=16&&layout_valid(box)){layout=box;settings_revision++;selecting=0;}
+    }else if(gesture_kind==3 && !moved)touch_action(3);
+    else if(gesture_kind==8 && !moved &&
+        vtc_inside(gesture_last_x,gesture_last_y,prefs.px+prefs.pw-PREF_CLOSE_W,prefs.py,PREF_CLOSE_W,PREF_CLOSE_H))touch_action(8);
+    else if(gesture_kind==6 && (prefs.px!=prefs_origin.px||prefs.py!=prefs_origin.py))settings_revision++;
+    else if(gesture_kind==7 && (prefs.pw!=prefs_origin.pw||prefs.ph!=prefs_origin.ph)){settings_revision++;request_reflow();}
+    else if(gesture_kind==9 && !moved)menu_action(gesture_x,gesture_y);
+    gesture=-1;dragging=0;
+}
+static void filter_touch(SceUInt32 port,SceTouchData *data,int n,SceUInt32 capacity){
+    if(port!=SCE_TOUCH_PORT_FRONT || !data || n<=0 || (unsigned)n>capacity || n>64 || !locks_ready || !ui_enabled)return;
+    if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return;
+    /* Process each returned history sample in chronological order. Retain
+       consumed ID ownership after release to filter duplicate history reads. */
+    uint64_t done=0;
+    for(int k=0;k<n;k++){
+        int best=-1;
+        for(int i=0;i<n;i++)if(!(done&(UINT64_C(1)<<i))&&(best<0||data[i].timeStamp<data[best].timeStamp))best=i;
+        if(best<0)break;
+        done|=UINT64_C(1)<<best;
+        SceTouchData *d=&data[best];
+        unsigned count=d->reportNum;
+        if(count>SCE_TOUCH_MAX_REPORT)continue;
+        if(!touch_initialized || d->timeStamp>touch_stamp){
+            uint8_t seen[256]={0};
+            for(unsigned i=0;i<count;i++){
+                SceTouchReport *r=&d->report[i];unsigned id=r->id;
+                seen[id]=1;
+                if(!active[id]){
+                    /* Vita front panel reports 1920 x 1088 touch coordinates. */
+                    owner[id]=(uint8_t)prefs_owner(layout,prefs,r->x/2,r->y/2,touch_initialized&&drawn,ui_state==2,selecting,menu);
+                    if(owner[id]>=2)gesture_begin(id,owner[id],r->x/2,r->y/2,d->timeStamp);
+                }
+                active[id]=1;
+                gesture_move(id,r->x/2,r->y/2,d->timeStamp);
+            }
+            for(unsigned i=0;i<256;i++)if(active[i]&&!seen[i]){
+                active[i]=0;
+                if(owner[i]>=2)gesture_end(i,d->timeStamp);
+            }
+            touch_stamp=d->timeStamp;touch_initialized=1;
+        }
+        unsigned out=0;
+        for(unsigned i=0;i<count;i++){
+            if(owner[d->report[i].id]>=2)continue;
+            if(out!=i)d->report[out]=d->report[i];
+            out++;
+        }
+        d->reportNum=out;
+    }
+    sceKernelUnlockLwMutex(&touch_lock,1);
+}
+static int touch_peek(SceUInt32 port,SceTouchData *d,SceUInt32 n){
+    int rc=TAI_CONTINUE(int,peek_ref,port,d,n);filter_touch(port,d,rc,n);return rc;
+}
+static int touch_read(SceUInt32 port,SceTouchData *d,SceUInt32 n){
+    int rc=TAI_CONTINUE(int,read_ref,port,d,n);filter_touch(port,d,rc,n);return rc;
+}
+static int frame_ok(const SceDisplayFrameBuf *f,VtcFrameKey *key){
+    if(!f || !f->base || f->size<sizeof(*f) || f->width!=960 || f->height!=544 || f->pitch<960 || f->pitch>2048 || f->pixelformat!=0)return 0;
+    SceKernelMemBlockInfo m={0};m.size=sizeof(m);
+    if(sceKernelGetMemBlockInfoByAddr(f->base,&m)<0 || (m.access&(SCE_KERNEL_MEMORY_ACCESS_R|SCE_KERNEL_MEMORY_ACCESS_W))!=(SCE_KERNEL_MEMORY_ACCESS_R|SCE_KERNEL_MEMORY_ACCESS_W))return 0;
+    VtcFrameKey k={(uintptr_t)f->base,(uintptr_t)m.mappedBase,m.mappedSize};
+    if(!vtc_frame_bounds(k.base,k.mapped,k.bytes,f->pitch))return 0;
+    *key=k;return 1;
+}
+static void rect(const SceDisplayFrameBuf *f,unsigned x,unsigned y,unsigned w,unsigned h,uint32_t color){
+    color|=0xff000000u; /* All painted overlay pixels are opaque. */
+    if(x>=f->width||y>=f->height)return;
+    if(w>f->width-x)w=f->width-x;
+    if(h>f->height-y)h=f->height-y;
+    uint32_t *base=(uint32_t*)f->base;
+    for(unsigned j=y;j<y+h;j++)for(unsigned i=x;i<x+w;i++)base[j*f->pitch+i]=color;
+}
+static void border(const SceDisplayFrameBuf *f,unsigned x,unsigned y,unsigned w,unsigned h,uint32_t color){
+    if(w<4||h<4)return;
+    rect(f,x,y,w,2,color);rect(f,x,y+h-2,w,2,color);
+    rect(f,x,y,2,h,color);rect(f,x+w-2,y,2,h,color);
+}
+static void label(const SceDisplayFrameBuf *f,unsigned x,unsigned y,VtcLabel a,uint32_t color){
+    for(unsigned j=0;j<a.h;j++)for(unsigned i=0;i<a.w;i++)
+        if((a.bits[j*(a.w/8)+i/8]>>(7-i%8))&1u)rect(f,x+i,y+j,1,1,color);
+}
+static void center_label(const SceDisplayFrameBuf *f,unsigned x,unsigned y,unsigned w,unsigned h,VtcLabel a,uint32_t color){
+    label(f,x+(w>a.w?(w-a.w)/2:0),y+(h>a.h?(h-a.h)/2:0),a,color);
+}
+static void tile(const SceDisplayFrameBuf *f,unsigned x,unsigned y,unsigned w,unsigned h,VtcLabel a,uint32_t bg){
+    rect(f,x,y,w,h,bg);center_label(f,x,y,w,h,a,0xfff7f7f7u);
+}
+static void plus_minus(const SceDisplayFrameBuf *f,unsigned x,unsigned y,unsigned w,int plus){
+    rect(f,x,y,w,48,0xff4b3e30u);
+    rect(f,x+w/2-10,y+22,20,4,0xffffffffu);
+    if(plus)rect(f,x+w/2-2,y+14,4,20,0xffffffffu);
+}
+static void gear_icon(const SceDisplayFrameBuf *f,unsigned x,unsigned y,uint32_t bg){
+    rect(f,x,y,42,42,bg);
+    rect(f,x+17,y+7,8,28,0xffeeeeeeu);rect(f,x+7,y+17,28,8,0xffeeeeeeu);
+    rect(f,x+11,y+11,20,20,0xffeeeeeeu);
+    rect(f,x+15,y+15,12,12,bg);
+    rect(f,x+9,y+9,5,5,0xffeeeeeeu);rect(f,x+28,y+9,5,5,0xffeeeeeeu);
+    rect(f,x+9,y+28,5,5,0xffeeeeeeu);rect(f,x+28,y+28,5,5,0xffeeeeeeu);
+}
+static void panel_close_icon(const SceDisplayFrameBuf *f,VtcPrefs p,uint32_t fg,uint32_t bg){
+    unsigned x=p.px+p.pw-PREF_CLOSE_W,y=p.py;
+    rect(f,x,y,PREF_CLOSE_W,PREF_CLOSE_H,bg);
+    for(unsigned i=0;i<14;i++){
+        rect(f,x+13+i,y+9+i,3,3,fg);
+        rect(f,x+26-i,y+9+i,3,3,fg);
+    }
+}
+static void meter(const SceDisplayFrameBuf *f,unsigned x,unsigned y,unsigned value,unsigned max){
+    rect(f,x,y,100,8,0xff4b3e30u);rect(f,x,y,100*value/max,8,0xffc4b25eu);
+}
+static void draw_menu(const SceDisplayFrameBuf *f,VtcPrefs p,VtcLayout v){
+    rect(f,196,22,600,444,0xff101b26u);
+    border(f,196,22,600,444,0xff73604au);
+    label(f,218,45,label_settings,0xfff4f4f4u);
+    tile(f,690,36,86,44,label_close,0xff86683au);
+    tile(f,218,92,340,44,label_region,v.w?0xff786022u:0xff493e32u);
+    tile(f,570,92,180,44,label_full,v.w?0xff493e32u:0xff786022u);
+    label(f,218,156,label_input,0xfff7f7f7u);
+    center_label(f,420,146,330,44,label_image,0xfff7f7f7u);
+    label(f,218,210,label_effort,0xfff7f7f7u);
+    VtcLabel options[]={label_none,label_low,label_medium,label_high};
+    for(unsigned i=0;i<4;i++)tile(f,402+i*88,200,82,44,options[i],p.effort==i?0xff786022u:0xff493e32u);
+    label(f,218,266,label_font,0xfff7f7f7u);meter(f,420,277,p.font-16,20);
+    plus_minus(f,548,254,90,0);plus_minus(f,666,254,84,1);
+    label(f,218,320,label_theme,0xfff7f7f7u);
+    tile(f,548,310,202,44,p.light?label_light:label_dark,0xff493e32u);
+    tile(f,218,364,532,44,label_reset_short,0xff493e32u);
+    label(f,218,424,label_hint,0xffd8c6a7u);
+}
+static int display_submit(const SceDisplayFrameBuf *f,SceDisplaySetBufSync sync){
+    /* Serialize our own drawing only. Never block another game submit on us.
+       This is not a GPU fence and cannot pin game-owned framebuffer memory. */
+    if(__sync_lock_test_and_set(&render_busy,1))return TAI_CONTINUE(int,display_ref,f,sync);
+    int painted=0,clean=0;
+    VtcFrameKey key={0},check={0};
+    uint64_t now=(uint64_t)sceKernelGetSystemTimeWide();
+    if(!ui_enabled||!frame_ok(f,&key)){
+        vtc_frame_reset(&frame_gate);outline_active=0;
+    }else{
+        SceDisplayFrameBuf fb=*f;
+        if(vtc_frame_observe(&frame_gate,key,fb.pitch,(unsigned)sync,now)){
+            int mode=ui_state;
+            if(mode==4){clean=1;outline_active=0;}
+            else if(sceKernelTryLockLwMutex(&touch_lock,1)>=0){
+                VtcLayout v=layout,box=draft;VtcPrefs pp=prefs;
+                int selecting_now=selecting,dragging_now=dragging,menu_now=menu;
+                int adjusting=gesture>=0&&(gesture_kind==6||gesture_kind==7);
+                sceKernelUnlockLwMutex(&touch_lock,1);
+                /* Recheck mapping and descriptor immediately before drawing.
+                   Never reuse a stale snapshot after a failed input lock. */
+                if(!layout_valid(v)||!prefs_valid(pp)||!frame_ok(&fb,&check)||!vtc_frame_key_equal(key,check)||
+                   f->base!=fb.base||f->pitch!=fb.pitch||f->width!=fb.width||f->height!=fb.height||f->pixelformat!=fb.pixelformat){
+                    vtc_frame_reset(&frame_gate);outline_active=0;
+                }else{
+                    const SceDisplayFrameBuf *dstf=&fb;
+                    unsigned bx=v.bx,by=v.by;
+                    if(selecting_now && box.w>=4&&box.h>=4&&box.x<960&&box.y<544&&box.w<=960-box.x&&box.h<=544-box.y)
+                        border(dstf,box.x,box.y,box.w,box.h,0xff55ff55u);
+                    if(mode==2&&adjusting){
+                        /* Update preview geometry at most 30 Hz. Paint only a
+                           thin outline on each new frame, so it won't flicker. */
+                        if(!outline_active||now<outline_stamp||now-outline_stamp>=VTC_OUTLINE_INTERVAL_US){outline_prefs=pp;outline_stamp=now;outline_active=1;}
+                        VtcPrefs p=outline_prefs;
+                        border(dstf,p.px,p.py,p.pw,p.ph,0xff55ff55u);
+                        rect(dstf,p.px+p.pw-10,p.py+p.ph-10,8,8,0xff55ff55u);
+                    }else{
+                        outline_active=0;
+                        if(mode==2 && sceKernelTryLockLwMutex(&panel_lock,1)>=0){
+                            if(vtc_panel_safe(pp,rendered_w,rendered_h,page,pages)){
+                                const uint8_t *p=panel+page*(rendered_w/8)*rendered_h;
+                                uint32_t *base=(uint32_t*)dstf->base;
+                                uint32_t fg=pp.light?0xff222222u:0xfff7f7f7u,bg=pp.light?0xfff5f3eeu:0xff201b16u;
+                                for(unsigned y=0;y<pp.ph;y++){
+                                    unsigned sy=y*rendered_h/pp.ph;
+                                    const uint8_t *row=p+sy*(rendered_w/8);
+                                    uint32_t *dst=base+(pp.py+y)*dstf->pitch+pp.px;
+                                    for(unsigned x=0;x<pp.pw;x++){
+                                        unsigned sx=pp.pw==rendered_w?x:x*rendered_w/pp.pw;
+                                        /* Opaque only: never read the game pixel during drawing. */
+                                        dst[x]=(row[sx/8]>>(7-sx%8))&1u?fg:bg;
+                                    }
+                                }
+                                rect(dstf,pp.px+pp.pw/2-22,pp.py+8,44,3,fg);
+                                panel_close_icon(dstf,pp,fg,bg);
+                                for(unsigned i=0;i<18;i++){
+                                    rect(dstf,pp.px+pp.pw-4-i,pp.py+pp.ph-4,2,2,fg);
+                                    rect(dstf,pp.px+pp.pw-4,pp.py+pp.ph-4-i,2,2,fg);
+                                }
+                            }
+                            sceKernelUnlockLwMutex(&panel_lock,1);
+                        }
+                    }
+                    uint32_t color=mode==1?0xff207fdau:mode==3?0xff4040c0u:0xff65502au;
+                    rect(dstf,bx,by,VTC_BUTTON_W,VTC_BUTTON_H,dragging_now?0xff55ff55u:0xffeeeeeeu);
+                    rect(dstf,bx+2,by+2,VTC_BUTTON_W-4,VTC_BUTTON_H-4,color);
+                    center_label(dstf,bx,by,64,64,mode==1?label_working:label_translate,0xffffffffu);
+                    painted=1;
+                    unsigned rx=bx+11,ry=by+VTC_REGION_OFFSET;
+                    if(selecting_now)tile(dstf,rx,ry,VTC_REGION_SIZE,VTC_REGION_SIZE,label_cancel,0xff493e32u);
+                    else gear_icon(dstf,rx,ry,0xff493e32u);
+                    if(v.w)rect(dstf,rx+33,ry+3,6,6,settings_revision==settings_saved?0xff55ff55u:0xff55bfffu);
+                    if(selecting_now){rect(dstf,194,0,572,36,0xff201b16u);center_label(dstf,194,0,572,36,label_select,0xffffffffu);}
+                    if(menu_now)draw_menu(dstf,pp,v);
+                }
+            }
+        }
+    }
+    int rc=TAI_CONTINUE(int,display_ref,f,sync);
+    drawn=rc>=0 && painted;
+    if(rc<0){vtc_frame_reset(&frame_gate);outline_active=0;}
+    if(rc>=0 && clean)clean_frames++;
+    __sync_lock_release(&render_busy);
+    return rc;
+}
+static void release_ui(void){
+    ui_enabled=0;drawn=0;
+    if(read_hook>=0){taiHookRelease(read_hook,read_ref);read_hook=-1;}
+    if(peek_hook>=0){taiHookRelease(peek_hook,peek_ref);peek_hook=-1;}
+    if(display_hook>=0){taiHookRelease(display_hook,display_ref);display_hook=-1;}
+}
+static int install_ui(void){
+    /* Only documented main-module imports; fail closed if no touch hook.
+       No system-wide hooks and no forcing game touch sampling. */
+    display_hook=taiHookFunctionImport(&display_ref,TAI_MAIN_MODULE,0x4FAACD11,0x7A410B64,display_submit);
+    if(display_hook<0)return display_hook;
+    peek_hook=taiHookFunctionImport(&peek_ref,TAI_MAIN_MODULE,0x3E4F4A81,0xFF082DF0,touch_peek);
+    read_hook=taiHookFunctionImport(&read_ref,TAI_MAIN_MODULE,0x3E4F4A81,0x169A1D58,touch_read);
+    if(peek_hook<0 && read_hook<0){int rc=peek_hook;release_ui();return rc;}
+    ui_enabled=1;return 0;
+}
+static uint32_t last_logged=~0u;
+static int32_t last_logged_rc;
+/* Local file is best effort: retail games may deny ux0:data access. Never
+   write to savedata or change permissions to obtain a diagnostic. */
+static void report(uint32_t code,int32_t rc) {
+    stage=code;stage_rc=rc;
+    if(code==last_logged && rc==last_logged_rc)return;
+    last_logged=code;last_logged_rc=rc;
+    char msg[]="stage=00000000 rc=00000000\n";
+    const char *hex="0123456789abcdef";
+    for(unsigned i=0;i<8;i++){msg[6+i]=hex[(code>>(28-4*i))&15u];msg[18+i]=hex[((uint32_t)rc>>(28-4*i))&15u];}
+    SceUID fd=sceIoOpen("ux0:data/psv_translate_capture_v08.log",SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0600);
+    if(fd>=0){sceIoWrite(fd,msg,sizeof(msg)-1);sceIoClose(fd);}
+}
+/* A weak import may be unresolved on an offline game. Do not call a stub
+   that returns via a null PC; same guard principle as Rubi vjo_import.h. */
+static int import_ready(const volatile uint32_t *p) {
+    uint32_t a=p[0],b=p[1];
+    return !((a==0xE24FC008u && (b==0xE3A0F000u || b==0xE12FFF1Eu)) || (a==0xE3E00000u && b==0xE12FFF1Eu));
+}
+#define READY(fn) import_ready((const volatile uint32_t *)(uintptr_t)(fn))
+static int net_ready(void) {
+    return READY(sceNetSocket)&&READY(sceNetInit)&&READY(sceNetTerm)&&READY(sceNetSetsockopt)&&READY(sceNetConnect)&&READY(sceNetGetsockopt)&&READY(sceNetSend)&&READY(sceNetRecv)&&READY(sceNetSocketClose)&&READY(sceNetEpollCreate)&&READY(sceNetEpollControl)&&READY(sceNetEpollWait)&&READY(sceNetEpollDestroy);
+}
+static void put_u32(uint8_t *p,uint32_t n){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(n>>(24-i*8));}
+static uint32_t get_u32(const uint8_t *p){return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];}
+static int free_user(void) {
+    SceKernelFreeMemorySizeInfo i={0};i.size=sizeof(i);
+    return sceKernelGetFreeMemorySize(&i)<0 ? -1 : i.size_user;
+}
+static int wait_socket(int s, int event, uint64_t until) {
+    int ep=sceNetEpollCreate("vtc",0);if(ep<0)return -1;
+    SceNetEpollEvent e={0};e.events=(unsigned)event;e.data.fd=s;
+    int rc=-1;
+    if(sceNetEpollControl(ep,SCE_NET_EPOLL_CTL_ADD,s,&e)>=0) {
+        while(running && (uint64_t)sceKernelGetSystemTimeWide()<until) {
+            SceNetEpollEvent ready={0};
+            int n=sceNetEpollWait(ep,&ready,1,0);
+            if(n>0) { if(ready.events&(unsigned)event){rc=0;break;}
+                      if(ready.events&(SCE_NET_EPOLLERR|SCE_NET_EPOLLHUP)) break; }
+            else if(n<0 && n!=(int)SCE_NET_ERROR_EINTR) break;
+            sceKernelDelayThread(10000);
+        }
+    }
+    sceNetEpollDestroy(ep);return rc;
+}
+static int raw_send(int s,const uint8_t *buf,unsigned len,uint64_t until) {
+    while(len && running && (uint64_t)sceKernelGetSystemTimeWide()<until) {
+        unsigned n=len>16384u?16384u:len;int rc=sceNetSend(s,buf,n,0);
+        if(rc>0){buf+=rc;len-=(unsigned)rc;}
+        else if(rc==(int)SCE_NET_ERROR_EAGAIN || rc==(int)SCE_NET_ERROR_EINTR) {
+            if(wait_socket(s,SCE_NET_EPOLLOUT,until)<0)return -1;
+        } else return -1;
+    }
+    return len? -1:0;
+}
+#ifdef PSV_REMOTE
+/* BearSSL is allocation-free. One worker owns this connection context;
+   no game heap, no OS-wide TLS replacement, no plaintext fallback. */
+static br_ssl_client_context tls_client;
+static br_x509_minimal_context tls_unused;
+static br_x509_knownkey_context tls_pin;
+static br_sslio_context tls_io;
+static unsigned char tls_buffer[BR_SSL_BUFSIZE_BIDI];
+static int tls_fd;
+static uint64_t tls_deadline;
+static int tls_read(void *ctx,unsigned char *buf,size_t len){
+    (void)ctx;
+    while(running && (uint64_t)sceKernelGetSystemTimeWide()<tls_deadline){
+        int n=sceNetRecv(tls_fd,buf,len,0);
+        if(n>0)return n;
+        if(n!=(int)SCE_NET_ERROR_EAGAIN&&n!=(int)SCE_NET_ERROR_EINTR)return -1;
+        if(wait_socket(tls_fd,SCE_NET_EPOLLIN,tls_deadline)<0)return -1;
+    }
+    return -1;
+}
+static int tls_write(void *ctx,const unsigned char *buf,size_t len){
+    (void)ctx;
+    return raw_send(tls_fd,buf,(unsigned)len,tls_deadline)==0?(int)len:-1;
+}
+static int tls_start(int s,uint64_t until){
+    unsigned char seed[32];
+    static const uint16_t suites[]={BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256};
+    static const br_ec_public_key key={BR_EC_secp256r1,(unsigned char*)remote_point,sizeof(remote_point)};
+    if(sceKernelGetRandomNumber(seed,sizeof(seed))<0)return -1;
+    br_ssl_client_init_full(&tls_client,&tls_unused,0,0);
+    br_x509_knownkey_init_ec(&tls_pin,&key,BR_KEYTYPE_SIGN);
+    br_ssl_engine_set_x509(&tls_client.eng,&tls_pin.vtable);
+    br_ssl_engine_set_versions(&tls_client.eng,BR_TLS12,BR_TLS12);
+    br_ssl_engine_set_suites(&tls_client.eng,suites,1);
+    br_ssl_engine_set_buffer(&tls_client.eng,tls_buffer,sizeof(tls_buffer),1);
+    br_ssl_engine_inject_entropy(&tls_client.eng,seed,sizeof(seed));
+    memset(seed,0,sizeof(seed));
+    if(!br_ssl_client_reset(&tls_client,REMOTE_HOST,0))return -1;
+    tls_fd=s;tls_deadline=until;
+    br_sslio_init(&tls_io,&tls_client.eng,tls_read,0,tls_write,0);
+    return 0;
+}
+#endif
+static int send_bytes(int s,const uint8_t *buf,unsigned len,uint64_t until){
+#ifdef PSV_REMOTE
+    if(s!=tls_fd)return -1;
+    tls_deadline=until;
+    if(br_sslio_write_all(&tls_io,buf,len)<0||br_sslio_flush(&tls_io)<0){report(48,br_ssl_engine_last_error(&tls_client.eng));return -1;}
+    return 0;
+#else
+    return raw_send(s,buf,len,until);
+#endif
+}
+static int open_socket(void) {
+    int loaded=sceSysmoduleIsLoaded(SCE_SYSMODULE_NET);
+    if(loaded<0){int rc=sceSysmoduleLoadModule(SCE_SYSMODULE_NET);if(rc<0){report(2,rc);return -1;}}
+    if(!net_ready()){report(3,-1);return -1;}
+    int s=sceNetSocket("vtc",SCE_NET_AF_INET,SCE_NET_SOCK_STREAM,SCE_NET_IPPROTO_TCP);
+    if(s!=(int)SCE_NET_ERROR_ENOTINIT || owned_net){if(s<0)report(4,s);return s;}
+    /* On an offline title, initialize its own SceNet pool only on explicit capture.
+       It stays valid through process lifetime, not freed between jobs. */
+    int free=free_user();if(!vtc_fits(free,VTC_NET_POOL)){report(5,free);return -1;}
+    void *mem=0;net_pool=sceKernelAllocMemBlock("vtcNet",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,VTC_NET_POOL,0);
+    if(net_pool<0){report(6,net_pool);return -1;}
+    int rc=sceKernelGetMemBlockBase(net_pool,&mem);if(rc<0){report(7,rc);sceKernelFreeMemBlock(net_pool);net_pool=-1;return -1;}
+    SceNetInitParam p={mem,VTC_NET_POOL,0};
+    rc=sceNetInit(&p);if(rc<0){report(8,rc);sceKernelFreeMemBlock(net_pool);net_pool=-1;return -1;}
+    owned_net=1;
+    s=sceNetSocket("vtc",SCE_NET_AF_INET,SCE_NET_SOCK_STREAM,SCE_NET_IPPROTO_TCP);if(s<0)report(4,s);return s;
+}
+static int connect_socket(int s,uint64_t until) {
+    int one=1;int rc=sceNetSetsockopt(s,SCE_NET_SOL_SOCKET,SCE_NET_SO_NBIO,&one,sizeof(one));if(rc<0){report(9,rc);return -1;}
+    SceNetSockaddrIn addr={0};addr.sin_len=sizeof(addr);addr.sin_family=SCE_NET_AF_INET;
+    /* Use the compiled network-order bytes; avoid inet_pton return-value ambiguity. */
+    unsigned port_number=VTC_PORT;
+#ifdef PSV_REMOTE
+#ifdef PSV_DESKTOP
+    if(vtc_ipv4(REMOTE_HOST,(unsigned char*)&addr.sin_addr)<0){
+        if(!READY(sceNetResolverCreate)||!READY(sceNetResolverStartNtoa)||!READY(sceNetResolverDestroy))return -1;
+        int resolver=sceNetResolverCreate("vtcDNS",0,0);
+        if(resolver<0)return -1;
+        rc=sceNetResolverStartNtoa(resolver,REMOTE_HOST,&addr.sin_addr,2000000,1,0);
+        sceNetResolverDestroy(resolver);if(rc<0)return -1;
+    }
+#elif defined(REMOTE_IPV4_BYTES)
+    const uint8_t host[4]=REMOTE_IPV4_BYTES;uint8_t *ip=(uint8_t*)&addr.sin_addr;
+    for(unsigned i=0;i<4;i++)ip[i]=host[i];
+#else
+    if(!READY(sceNetResolverCreate)||!READY(sceNetResolverStartNtoa)||!READY(sceNetResolverDestroy))return -1;
+    int resolver=sceNetResolverCreate("vtcDNS",0,0);
+    if(resolver<0){report(47,resolver);return -1;}
+    rc=sceNetResolverStartNtoa(resolver,REMOTE_HOST,&addr.sin_addr,2000000,1,0);
+    sceNetResolverDestroy(resolver);
+    if(rc<0){report(47,rc);return -1;}
+#endif
+    port_number=REMOTE_PORT;
+#else
+    const uint8_t host[4]=VTC_HOST_BYTES;uint8_t *ip=(uint8_t*)&addr.sin_addr;
+    for(unsigned i=0;i<4;i++)ip[i]=host[i];
+#endif
+    uint8_t *port=(uint8_t*)&addr.sin_port;port[0]=(uint8_t)(port_number>>8);port[1]=(uint8_t)port_number;
+    rc=sceNetConnect(s,(const SceNetSockaddr*)&addr,sizeof(addr));
+    if(rc<0 && rc!=(int)SCE_NET_ERROR_EISCONN) {
+        if(rc!=(int)SCE_NET_ERROR_EINPROGRESS && rc!=(int)SCE_NET_ERROR_EALREADY && rc!=(int)SCE_NET_ERROR_EAGAIN){report(10,rc);return -1;}
+        if(wait_socket(s,SCE_NET_EPOLLOUT,until)<0){report(11,-1);return -1;}
+        int error=0;unsigned n=sizeof(error);
+        rc=sceNetGetsockopt(s,SCE_NET_SOL_SOCKET,SCE_NET_SO_ERROR,&error,&n);if(rc<0 || error){report(12,rc<0?rc:error);return -1;}
+    }
+#ifdef PSV_REMOTE
+    return tls_start(s,until);
+#else
+    return 0;
+#endif
+}
+static int recv_bytes(int s,uint8_t *buf,unsigned len,uint64_t until) {
+#ifdef PSV_REMOTE
+    if(s!=tls_fd)return -1;
+    tls_deadline=until;
+    if(br_sslio_read_all(&tls_io,buf,len)<0){report(48,br_ssl_engine_last_error(&tls_client.eng));return -1;}
+    return 0;
+#else
+    while(len && running && (uint64_t)sceKernelGetSystemTimeWide()<until){
+        int n=sceNetRecv(s,buf,len,0);
+        if(n>0){buf+=n;len-=(unsigned)n;}
+        else if(n==(int)SCE_NET_ERROR_EAGAIN || n==(int)SCE_NET_ERROR_EINTR){if(wait_socket(s,SCE_NET_EPOLLIN,until)<0)return -1;}
+        else return -1;
+    }
+    return len?-1:0;
+#endif
+}
+static int init_title(void){
+    if(!READY(sceAppMgrAppParamGetString))return -1;
+    char id[32]={0};
+    if(sceAppMgrAppParamGetString(sceKernelGetProcessId(),12,id,sizeof(id))<0)return -1;
+    for(unsigned i=0;i<9;i++)if(!((id[i]>='A'&&id[i]<='Z')||(id[i]>='0'&&id[i]<='9')))return -1;
+    if(id[9])return -1;
+    for(unsigned i=0;i<9;i++)title_id[i]=id[i];
+    return 0;
+}
+/* Persist on the Mac by title; no attempt to write game savedata. Only the
+   worker performs socket I/O; do not hold input/render locks while waiting. */
+static int sync_layout(int save){
+    if(!title_id[0])return -1;
+    VtcLayout v;VtcPrefs pp;unsigned revision;
+    if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return -1;
+    if(gesture>=0){sceKernelUnlockLwMutex(&touch_lock,1);return -1;}
+    v=layout;pp=prefs;revision=settings_revision;
+    sceKernelUnlockLwMutex(&touch_lock,1);
+    uint8_t req[141]={'V','T','S','3'},reply[61]={0};
+    for(unsigned i=0;i<64;i++)req[4+i]=(uint8_t)VTC_TOKEN[i];
+    for(unsigned i=0;i<12;i++)req[68+i]=(uint8_t)title_id[i];
+    req[80]=save?'S':'G';
+    const unsigned a[PREF_FIELDS]={v.bx,v.by,v.x,v.y,v.w,v.h,pp.px,pp.py,pp.pw,pp.ph,pp.font,100,pp.light,pp.input,pp.effort};
+    for(unsigned i=0;i<PREF_FIELDS;i++)put_u32(req+81+4*i,a[i]);
+    int s=open_socket();if(s<0)return -1;
+    uint64_t until=(uint64_t)sceKernelGetSystemTimeWide()+VTC_TIMEOUT;
+    int ok=connect_socket(s,until)==0 && send_bytes(s,req,sizeof(req),until)==0 &&
+        recv_bytes(s,reply,sizeof(reply),until)==0 && reply[0]=='K';
+    sceNetSocketClose(s);
+    if(!ok)return -1;
+    VtcLayout got={get_u32(reply+1),get_u32(reply+5),get_u32(reply+9),get_u32(reply+13),get_u32(reply+17),get_u32(reply+21)};
+    VtcPrefs gp={get_u32(reply+25),get_u32(reply+29),get_u32(reply+33),get_u32(reply+37),get_u32(reply+41),get_u32(reply+45),get_u32(reply+49),get_u32(reply+53),get_u32(reply+57)};
+    if(!layout_valid(got)||!prefs_valid(gp))return -1;
+    gp.opacity=100; /* Legacy protocol field: never re-enable blending. */
+    if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return -1;
+    if(save){settings_saved=revision;}
+    else if(revision==settings_revision && !settings_revision && gesture<0 && !selecting&&!menu){layout=got;prefs=gp;}
+    else if(!settings_revision){sceKernelUnlockLwMutex(&touch_lock,1);return -1;}
+    sceKernelUnlockLwMutex(&touch_lock,1);
+    return 0;
+}
+static int transmit(const uint8_t *pixels,const VtcInfo *info,int s,unsigned input,unsigned effort) {
+    uint64_t start=(uint64_t)sceKernelGetSystemTimeWide(),until=start+VTC_TIMEOUT;
+    if(connect_socket(s,until)<0)return -1;
+    uint8_t header[VTC_HEADER_BYTES+8];vtc_header(header,VTC_TOKEN,info);
+    header[3]='2';put_u32(header+VTC_HEADER_BYTES,input);put_u32(header+VTC_HEADER_BYTES+4,effort);
+    if(send_bytes(s,header,sizeof(header),until)<0 || send_bytes(s,pixels,info->w*info->h,until)<0)return -1;
+    /* Receiver stores the frame before ACK. Wait bounded; do not block the game thread. */
+    uint8_t ack=0;
+    /* Full payload was sent. An absent ACK is ambiguous, not a reason to
+       submit the image again. Recover via the same job ID. */
+    if(recv_bytes(s,&ack,1,until)<0)return 1;
+    if(ack!='K')return -1;
+    uint32_t us=(uint32_t)((uint64_t)sceKernelGetSystemTimeWide()-start);
+    uint8_t metrics[5]={'T',(uint8_t)(us>>24),(uint8_t)(us>>16),(uint8_t)(us>>8),(uint8_t)us};
+    (void)send_bytes(s,metrics,sizeof(metrics),until);
+    return 0;
+}
+static int capture(uint32_t job) {
+    /* Initialize network outside the frame-copy timing and before memory preflight. */
+    int sock=open_socket();if(sock<0)return -1;
+    /* Older display firmware can write a trailing word beyond the public struct. */
+    struct { SceDisplayFrameBuf fb; uint32_t extra[2]; } ext={0};
+    ext.fb.size=sizeof(SceDisplayFrameBuf);
+    SceUID block=-1;uint8_t *pixels=0;int result=-1;
+    int rc=sceDisplayGetFrameBuf(&ext.fb,SCE_DISPLAY_SETBUF_NEXTFRAME);
+    if(rc<0 || !ext.fb.base){report(20,rc<0?rc:-1);goto done;}
+    SceDisplayFrameBuf f=ext.fb;
+    VtcInfo r={0};r.fw=f.width;r.fh=f.height;
+    r.x=0;r.y=0;r.w=f.width;r.h=f.height;
+    unsigned input=1,effort=1;
+    if(sceKernelLockLwMutex(&touch_lock,1,0)>=0){
+        VtcLayout v=layout;effort=prefs.effort;sceKernelUnlockLwMutex(&touch_lock,1);
+        if(v.w&&layout_valid(v)){r.x=v.x;r.y=v.y;r.w=v.w;r.h=v.h;}
+    }
+    if(!vtc_valid(&r,f.pitch,f.pixelformat)){report(21,(int32_t)f.pixelformat);goto done;}
+    unsigned bytes=vtc_page_round(r.w*r.h);int before=free_user();if(!vtc_fits(before,bytes)){report(22,before);goto done;}
+    block=sceKernelAllocMemBlock("vtcCapture",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,bytes,0);
+    if(block<0){report(23,block);goto done;}
+    rc=sceKernelGetMemBlockBase(block,(void**)&pixels);if(rc<0){report(24,rc);goto done;}
+    int after=free_user();if(!vtc_fits(after,0)){report(25,after);goto done;}
+    /* Check the complete framebuffer mapping, not just its base; no kernel reads. */
+    SceKernelMemBlockInfo mapping={0};mapping.size=sizeof(mapping);
+    size_t needed=((size_t)(r.y+r.h-1)*f.pitch+r.x+r.w)*vtc_bpp(f.pixelformat);
+    rc=sceKernelGetMemBlockInfoByAddr(f.base,&mapping);if(rc<0 || !(mapping.access&SCE_KERNEL_MEMORY_ACCESS_R)){report(26,rc<0?rc:-1);goto done;}
+    uintptr_t base=(uintptr_t)f.base, start=(uintptr_t)mapping.mappedBase;
+    if(base<start || base-start>mapping.mappedSize || needed>mapping.mappedSize-(base-start)){report(27,-1);goto done;}
+    uint64_t t=(uint64_t)sceKernelGetSystemTimeWide();
+    if(vtc_copy(pixels,bytes,f.base,needed,f.pitch,f.pixelformat,&r)<0){report(28,-1);goto done;}
+    r.capture_us=(uint32_t)((uint64_t)sceKernelGetSystemTimeWide()-t);
+    r.free_before=(uint32_t)before;r.free_after=(uint32_t)after;r.sequence=job;
+    rc=transmit(pixels,&r,sock,input,effort);report(rc<0?29:30,rc);result=rc;
+done:
+    if(block>=0)sceKernelFreeMemBlock(block);
+    sceNetSocketClose(sock);
+    return result;
+}
+/* Fetch only the exact capture's bounded bitmap. The server does the font
+   shaping and line wrapping; no untrusted UTF-8 parsing on the Vita. */
+static int poll_result(uint32_t job){
+    VtcPrefs pp;
+    if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return -1;
+    pp=prefs;
+    sceKernelUnlockLwMutex(&touch_lock,1);
+    if(!prefs_valid(pp))return -1;
+    unsigned page_bytes=pp.pw/8*pp.ph;
+    int s=open_socket();if(s<0)return -1;
+    uint64_t until=(uint64_t)sceKernelGetSystemTimeWide()+VTC_TIMEOUT;
+    uint8_t req[84]={'V','T','R','2'},reply[2]={0};
+    for(unsigned i=0;i<64;i++)req[4+i]=(uint8_t)VTC_TOKEN[i];
+    put_u32(req+68,job);
+    put_u32(req+72,pp.pw);put_u32(req+76,pp.ph);put_u32(req+80,pp.font);
+    int rc=-1;
+    if(connect_socket(s,until)==0 && send_bytes(s,req,sizeof(req),until)==0 && recv_bytes(s,reply,2,until)==0){
+        if(reply[0]=='P' && reply[1]==0)rc=0;
+        else if(reply[0]=='E' && reply[1]==0)rc=-2;
+        else if(reply[0]=='R' && reply[1]>0 && reply[1]<=VTC_PANEL_PAGES &&
+            recv_bytes(s,incoming,reply[1]*page_bytes,until)==0){
+            if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+                pages=reply[1];page=0;rendered_w=pp.pw;rendered_h=pp.ph;rendered_font=pp.font;
+                for(unsigned i=0;i<pages*page_bytes;i++)panel[i]=incoming[i];
+                sceKernelUnlockLwMutex(&panel_lock,1);rc=1;
+            }
+        }
+    }
+    sceNetSocketClose(s);return rc;
+}
+static void manual_translate(void){
+    touch_request=0;cancel_request=0;
+    if(sceKernelLockLwMutex(&touch_lock,1,0)>=0){clear_reflow();sceKernelUnlockLwMutex(&touch_lock,1);}
+    uint32_t job=(uint32_t)sceKernelGetSystemTimeWide()|0x80000000u;
+    if(job==last_job)job++;
+    last_job=job;
+    ui_state=4;uint32_t prev=clean_frames;
+    for(int i=0;i<100 && running && !cancel_request && clean_frames==prev;i++)sceKernelDelayThread(10000);
+    if(cancel_request || !running){ui_state=0;return;}
+    if(clean_frames==prev){report(40,-1);ui_state=3;return;}
+    /* Keep button hidden until capture copies a clean submitted frame. */
+    int rc=capture(job);
+    if(rc<0){ui_state=3;return;}
+    ui_state=1;
+    /* If ACK was lost, probe the existing job for a bounded recovery window.
+       Never upload again. Retry only transient result-fetch failures. */
+    uint64_t until=(uint64_t)sceKernelGetSystemTimeWide()+(rc==1?UINT64_C(45000000):UINT64_C(250000000));
+    unsigned failures=0;
+    while(running && !cancel_request && (uint64_t)sceKernelGetSystemTimeWide()<until){
+        rc=poll_result(job);
+        if(rc==1||rc==-2)break;
+        if(rc<0){if(++failures>=3)break;}else failures=0;
+        for(int i=0;i<10 && running && !cancel_request;i++)sceKernelDelayThread(100000);
+    }
+    if(cancel_request || !running)ui_state=0;
+    else if(rc==1){report(41,0);ui_state=2;}
+    else {report(42,-1);ui_state=3;}
+}
+/* VTP1 + token + stage + signed error + last attempted job; server returns
+   N or C followed by a 32-bit job id. Only a new explicit C can capture. */
+#ifndef PSV_REMOTE
+static int poll_command(void) {
+    int s=open_socket();if(s<0)return -1;
+    uint64_t until=(uint64_t)sceKernelGetSystemTimeWide()+1500000u;
+    uint8_t packet[80]={'V','T','P','1'},reply[5]={0};
+    for(unsigned i=0;i<64;i++)packet[4+i]=(uint8_t)VTC_TOKEN[i];
+    put_u32(packet+68,stage);put_u32(packet+72,(uint32_t)stage_rc);put_u32(packet+76,last_job);
+    int rc=-1;
+    if(connect_socket(s,until)==0){
+        if(send_bytes(s,packet,sizeof(packet),until)==0 && recv_bytes(s,reply,sizeof(reply),until)==0)rc=0;
+        else report(13,-1);
+    }
+    sceNetSocketClose(s);
+    if(rc<0)return -1;
+    if(reply[0]=='C'){
+        uint32_t job=get_u32(reply+1);
+        if(job && job!=last_job){last_job=job;capture(job);}
+    } else if(reply[0]!='N')return -1;
+    if(!last_job)report(14,0);
+    return 0;
+}
+#endif
+static int thread_main(SceSize args,void *argp) {
+    (void)args;(void)argp;report(1,0);
+    sceKernelDelayThread(1500000);
+    int ui_rc=install_ui();report(ui_rc<0?43:44,ui_rc);
+#ifdef PSV_DESKTOP
+    network_ready=prepare_network()==0;
+    if(!network_ready)report(50,-1);
+#endif
+    int has_title=init_title()==0,loaded=0;
+    uint64_t next_sync=0;
+    /* If touch UI unavailable the existing Mac-triggered path remains usable. */
+    unsigned ticks=0;
+    while(running) {
+        if(touch_request && ui_enabled){
+#ifdef PSV_DESKTOP
+            if(!network_ready){network_ready=prepare_network()==0;}
+            if(!network_ready){touch_request=0;report(50,-1);ui_state=3;}
+            else
+#endif
+            {manual_translate();ticks=0;}
+        }
+        if(take_reflow()){
+            if(poll_result(last_job)!=1)report(49,-1);
+        }
+        uint64_t now=(uint64_t)sceKernelGetSystemTimeWide();
+#ifdef PSV_DESKTOP
+        if(!network_ready){sceKernelDelayThread(100000);continue;}
+#endif
+        if(ui_enabled&&has_title&&(ui_state==0||ui_state==2||ui_state==3)&&!selecting&&now>=next_sync){
+            if(settings_revision!=settings_saved){
+                if(sync_layout(1)==0){loaded=1;report(45,0);}
+                else report(45,-1);
+                next_sync=now+5000000u;
+            }else if(!loaded){
+                loaded=sync_layout(0)==0;
+                report(46,loaded?0:-1);
+                next_sync=now+10000000u;
+            }
+        }
+        #ifndef PSV_REMOTE
+        if(!ui_enabled && ticks++%50==0)poll_command();
+        #else
+        (void)ticks;
+        #endif
+        sceKernelDelayThread(100000);
+    }
+    return 0;
+}
+int module_start(SceSize argc,const void *args) {
+    (void)argc;(void)args;running=1;
+    if(!vtc_fits(free_user(),32*1024))return SCE_KERNEL_START_NO_RESIDENT;
+    if(sceKernelCreateLwMutex(&touch_lock,"vtcTouch",0,0,0)<0)return SCE_KERNEL_START_NO_RESIDENT;
+    if(sceKernelCreateLwMutex(&panel_lock,"vtcPanel",0,0,0)<0){sceKernelDeleteLwMutex(&touch_lock);return SCE_KERNEL_START_NO_RESIDENT;}
+    locks_ready=1;
+    worker=sceKernelCreateThread("vtcWorker",thread_main,0x10000100,32*1024,0,0,0);
+    if(worker<0){report(15,worker);goto failed;}
+    if(sceKernelStartThread(worker,0,0)<0){sceKernelDeleteThread(worker);worker=-1;goto failed;}
+    return SCE_KERNEL_START_SUCCESS;
+failed:
+    locks_ready=0;sceKernelDeleteLwMutex(&panel_lock);sceKernelDeleteLwMutex(&touch_lock);return SCE_KERNEL_START_NO_RESIDENT;
+}
+int module_stop(SceSize argc,const void *args) {
+    (void)argc;(void)args;running=0;
+    if(worker>=0){unsigned timeout=6000000;if(sceKernelWaitThreadEnd(worker,0,&timeout)<0)return SCE_KERNEL_STOP_FAIL;sceKernelDeleteThread(worker);worker=-1;}
+    /* Do not terminate a game-owned network session. If we own it, release only
+       at explicit unload; normal game exit reclaims the process's memory. */
+    release_ui();
+    if(locks_ready){locks_ready=0;sceKernelDeleteLwMutex(&panel_lock);sceKernelDeleteLwMutex(&touch_lock);}
+    if(owned_net){if(sceNetTerm()<0)return SCE_KERNEL_STOP_FAIL;owned_net=0;if(net_pool>=0)sceKernelFreeMemBlock(net_pool);net_pool=-1;}
+    return SCE_KERNEL_STOP_SUCCESS;
+}

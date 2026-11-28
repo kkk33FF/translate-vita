@@ -1,0 +1,24 @@
+"""Generate small UI label bitmaps; the system font never leaves the Mac."""
+from pathlib import Path
+from PIL import Image,ImageDraw,ImageFont
+labels={
+    'translate':('譯',36),'gear':('⚙',26),'settings':('翻譯設定',30),'region':('框選翻譯區域',24),
+    'full':('全畫面',24),'font':('文字大小',24),
+    'theme':('字幕配色',24),'dark':('深色',24),'light':('淺色',24),'reset':('恢復字幕預設',24),
+    'close':('完成',24),'hint':('拖曳字幕頂部移動，右下角調整大小',19),
+    'select':('拖曳框選文字區域；點齒輪取消',22),'cancel':('取消',20),
+    'working':('…',30),'error':('!',32),
+    'input':('翻譯方式',23),'image':('AI 看圖',23),
+    'effort':('思考程度',23),'none':('關閉',22),'low':('低',22),'medium':('中',22),'high':('高',22),
+    'reset_short':('恢復字幕預設',20),
+}
+fontpath='/System/Library/Fonts/STHeiti Medium.ttc'
+out=['#ifndef VTC_LABELS_H','#define VTC_LABELS_H','#include <stdint.h>','typedef struct {unsigned w,h;const uint8_t *bits;} VtcLabel;']
+for name,(s,size) in labels.items():
+    f=ImageFont.truetype(fontpath,size,index=0)
+    b=f.getbbox(s);w=(max(1,b[2]-b[0])+7)//8*8;h=max(1,b[3]-b[1])
+    im=Image.new('1',(w,h));ImageDraw.Draw(im).text((-b[0],-b[1]),s,font=f,fill=1)
+    out.append('static const uint8_t label_'+name+'_data[]={'+','.join(map(str,im.tobytes()))+'};')
+    out.append('static const VtcLabel label_'+name+'={'+str(w)+','+str(h)+',label_'+name+'_data};')
+out.append('#endif')
+Path('build/ui_labels.h').write_text('\n'.join(out)+'\n')

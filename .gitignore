@@ -1,0 +1,27 @@
+# Never commit generated credentials or personalized binaries
+.private/
+captures/
+logs/
+backups/
+toolchain/
+dist/
+**/build/
+**/.venv/
+**/__pycache__/
+**/tessdata/
+**/vision_ocr
+*.pem
+*.key
+*.vpk
+*.suprx
+!desktop-assets/VitaTranslate.vpk
+!desktop-assets/psv_translate_capture_v08.suprx
+*.bin
+*.spec
+.desktop-venv/
+release-output/
+*.elf
+*.velf
+*.pyc
+.DS_Store
+.env*

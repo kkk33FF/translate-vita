@@ -1,0 +1,200 @@
+"""Groq credentials, fixed-order allocation and upstream rate-limit handling."""
+import hashlib
+import hmac
+import json
+import os
+import re
+import struct
+import tempfile
+import time
+if os.name=='nt':
+    import msvcrt
+else:
+    import fcntl
+from contextlib import contextmanager
+from pathlib import Path
+
+ROOT=Path(os.environ.get('VITATRANSLATE_DATA',str(Path(__file__).resolve().parent.parent)))
+PRIVATE=ROOT/'.private'
+CONFIG=PRIVATE/'translation.json'
+USAGE=PRIVATE/'groq-usage.json'
+ROUTING=PRIVATE/'groq-routing.json'
+LOCK=PRIVATE/'groq-routing.lock'
+KEY_RE=re.compile(r'gsk_[A-Za-z0-9]{20,120}\Z')
+UNKNOWN=0xffffffff
+MAX_KEYS=8
+
+@contextmanager
+def locked():
+    fd=os.open(LOCK,os.O_CREAT|os.O_RDWR,0o600)
+    try:
+        if os.name=='nt':
+            if os.fstat(fd).st_size==0:os.write(fd,b'\0')
+            os.lseek(fd,0,os.SEEK_SET)
+            msvcrt.locking(fd,msvcrt.LK_LOCK,1)
+        else:fcntl.flock(fd,fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+def read_json(path,default):
+    try:return json.loads(path.read_text())
+    except FileNotFoundError:return default
+
+class RoutingLimit(Exception):
+    pass
+
+def reserve(input_estimate,output_cap):
+    """Allocate in fixed order; respect upstream cooldown without local quota estimates."""
+    with locked():
+        cfg=json.loads(CONFIG.read_text())
+        if cfg.get('provider')!='groq':raise ValueError('unexpected provider')
+        keys=key_list(cfg)
+        if not keys:raise ValueError('no keys configured')
+        now=time.time()
+        state=read_json(ROUTING,{})
+        events=[e for e in state.get('events',[]) if e['at']>now-86400]
+        if state.get('blocked_until',0)>now:
+            raise RoutingLimit('shared_rate_limit_cooldown')
+        estimate=int(input_estimate)+int(output_cap)
+        ids=[identity(k) for k in keys]
+        last=state.get('last')
+        index=(ids.index(last)+1)%len(keys) if last in ids else 0
+        seq=int(state.get('seq',0))+1
+        key=keys[index]
+        events.append({'at':now,'seq':seq,'id':ids[index],'tokens':estimate,'output':output_cap})
+        state.update(events=events,last=ids[index],seq=seq)
+        atomic_json(ROUTING,state)
+        return key,seq
+
+def finish(seq,response):
+    with locked():
+        state=read_json(ROUTING,{})
+        if response.status_code==429:
+            retry=number(response.headers.get('retry-after'))
+            wait=60 if retry==UNKNOWN else max(1,retry)
+            state['blocked_until']=max(state.get('blocked_until',0),time.time()+wait)
+        try:
+            usage=response.json().get('usage',{})
+            total=number(usage.get('total_tokens'))
+            output=number(usage.get('completion_tokens'))
+        except (ValueError,TypeError,AttributeError):
+            total=output=UNKNOWN
+        if total!=UNKNOWN and output!=UNKNOWN:
+            for e in state.get('events',[]):
+                if e['seq']==seq:
+                    e.update(tokens=total,output=output)
+                    break
+        atomic_json(ROUTING,state)
+
+def atomic_json(path,obj):
+    fd,name=tempfile.mkstemp(dir=path.parent,prefix='.groq-')
+    try:
+        with os.fdopen(fd,'w') as f:
+            json.dump(obj,f);f.flush();os.fsync(f.fileno())
+        os.replace(name,path)
+    finally:
+        if os.path.exists(name):os.unlink(name)
+
+def identity(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+def number(value):
+    try:
+        n=int(value)
+        return n if 0<=n<UNKNOWN else UNKNOWN
+    except (ValueError,TypeError):return UNKNOWN
+
+def record(key,response):
+    # Never persist the secret or response body. Best effort quota telemetry.
+    try:
+        h=response.headers
+        observed={'id':identity(key),'at':int(time.time()),
+            'remaining':number(h.get('x-ratelimit-remaining-requests')),
+            'limit':number(h.get('x-ratelimit-limit-requests')),
+            'tokens':number(h.get('x-ratelimit-remaining-tokens')),
+            'token_limit':number(h.get('x-ratelimit-limit-tokens')),
+            'http':response.status_code,'retry':number(h.get('retry-after'))}
+        with locked():
+            atomic_json(USAGE,observed)
+            atomic_json(USAGE.with_name('groq-usage-'+identity(key)+'.json'),observed)
+    except OSError:pass
+
+def status():
+    cfg=json.loads(CONFIG.read_text())
+    key=cfg.get('api_key','') if cfg.get('provider')=='groq' else ''
+    try:u=read_json(USAGE.with_name('groq-usage-'+identity(key)+'.json'),None)
+    except (OSError,ValueError):u=None
+    if u is None:
+        try:u=json.loads(USAGE.read_text())
+        except (OSError,ValueError):u={}
+    if not key or u.get('id')!=identity(key):u={}
+    age=max(0,int(time.time())-u['at']) if isinstance(u.get('at'),int) else UNKNOWN
+    suffix=key[-4:].encode('ascii') if KEY_RE.fullmatch(key) else b'----'
+    return struct.pack('!c4s7I',b'K',suffix,number(u.get('remaining')),number(u.get('limit')),
+        number(u.get('tokens')),number(u.get('token_limit')),number(age),number(u.get('http')),number(u.get('retry')))
+
+def replace(key):
+    if not KEY_RE.fullmatch(key):raise ValueError('invalid key')
+    cfg=json.loads(CONFIG.read_text())
+    if cfg.get('provider')!='groq' or cfg.get('base_url')!='https://api.groq.com/openai/v1':
+        raise ValueError('unexpected provider')
+    keys=key_list(cfg)
+    old=cfg.get('api_key','')
+    keys=[k for k in keys if k not in (old,key)]
+    cfg['api_keys']=[key,*keys][:MAX_KEYS]
+    cfg['api_key']=key
+    atomic_json(CONFIG,cfg)
+
+def key_list(cfg):
+    out=[]
+    for k in [*cfg.get('api_keys',[]),cfg.get('api_key','')]:
+        if isinstance(k,str) and KEY_RE.fullmatch(k) and k not in out:out.append(k)
+    return out[:MAX_KEYS]
+
+def pool_status():
+    cfg=json.loads(CONFIG.read_text())
+    keys=view_order(cfg)
+    # Selected quota view is first; routing order is independent.
+    return status()+bytes([len(keys)])+b''.join(k[-4:].encode('ascii') for k in keys).ljust(MAX_KEYS*4,b'-')
+
+def view_order(cfg):
+    keys=key_list(cfg)
+    active=cfg.get('api_key','')
+    return ([active]+[k for k in keys if k!=active]) if active in keys else keys
+
+def pool_change(op,value):
+    with locked():
+        _pool_change(op,value)
+
+def _pool_change(op,value):
+    cfg=json.loads(CONFIG.read_text())
+    if cfg.get('provider')!='groq' or cfg.get('base_url')!='https://api.groq.com/openai/v1':
+        raise ValueError('unexpected provider')
+    keys=key_list(cfg)
+    if op==b'A':
+        if not KEY_RE.fullmatch(value) or value in keys or len(keys)>=MAX_KEYS:raise ValueError('invalid or duplicate key')
+        keys.append(value)
+        if not cfg.get('api_key'):cfg['api_key']=value
+    elif op in (b'U',b'D'):
+        visible=view_order(cfg)
+        if not 0<=value<len(visible):raise ValueError('invalid index')
+        if op==b'U':cfg['api_key']=visible[value]
+        elif value==0 or len(keys)<2:raise ValueError('cannot delete active key')
+        else:keys.remove(visible[value])
+    else:raise ValueError('invalid operation')
+    cfg['api_keys']=keys
+    atomic_json(CONFIG,cfg)
+
+def exchange_v2(s,token,read_exact):
+    if not token or not hmac.compare_digest(read_exact(s,64),token.encode()):raise ValueError('authentication failed')
+    op=read_exact(s,1)
+    if op in (b'U',b'D'):pool_change(op,read_exact(s,1)[0])
+    elif op!=b'G':raise ValueError('invalid operation')
+    s.sendall(pool_status())
+
+def exchange(s,token,read_exact):
+    if not token or not hmac.compare_digest(read_exact(s,64),token.encode()):raise ValueError('authentication failed')
+    op=read_exact(s,1)
+    if op!=b'G':raise ValueError('invalid operation')
+    s.sendall(status())
