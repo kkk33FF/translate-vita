@@ -96,7 +96,7 @@ def main():
     def navigate(page,title,subtitle):
         page.tkraise();heading.set(title);subheading.set(subtitle)
         for p,b in nav_buttons.items():b.configure(bg=C['navactive'] if p==page else C['nav'],fg='white' if p==page else C['navtext'])
-    entries=[(home,'總覽','翻譯工作台','管理翻譯服務'),(keys,'API 金鑰','API 金鑰','管理 Groq 金鑰與用量快照'),(net,'連線設定','連線設定','選擇區域網路或遠端連線'),(install,'PSV 安裝','PSV 安裝','匯出專屬安裝檔並啟用遊戲'),(prompt_tab,'編輯prompt','編輯prompt','自訂傳送給ai的提示詞'),(help_tab,'使用說明','使用說明','快速入門與疑難排解')]
+    entries=[(home,'總覽','翻譯工作台','管理翻譯服務'),(keys,'API 金鑰','API 金鑰','管理 Groq 或自訂 API'),(net,'連線設定','連線設定','選擇區域網路或遠端連線'),(install,'PSV 安裝','PSV 安裝','匯出專屬安裝檔並啟用遊戲'),(prompt_tab,'編輯prompt','編輯prompt','自訂傳送給ai的提示詞'),(help_tab,'使用說明','使用說明','快速入門與疑難排解')]
     for page,name,title,subtitle in entries:
         page.grid(row=0,column=0,sticky='nsew')
         b=tk.Label(nav,text='  '+name,anchor='w',font=('TkDefaultFont',13,'bold'),bg=C['nav'],fg=C['navtext'],relief='flat',bd=0,highlightthickness=0,padx=12,pady=12,cursor='hand2',takefocus=True)
@@ -412,13 +412,105 @@ def main():
     for var in (host,vita,remote,port):var.trace_add('write',update_hint)
     update_mode()
     # API
-    ttk.Label(keys,text='Groq API Key',style='Sub.TLabel').pack(anchor='w')
-    key_intro=ttk.Label(keys,text='用量是上次呼叫 Groq 回傳的數字。\n可先取得 Groq Key（每個帳號有免費額度）。可用多個帳號申請多個 api Key，每個 Key 會自動輪流使用，避免達到分鐘限額',style='Muted.TLabel',wraplength=600,justify='left')
+    provider_status=tk.StringVar()
+    ttk.Label(keys,textvariable=provider_status,style='Sub.TLabel').pack(anchor='w')
+    selector=ttk.Frame(keys);selector.pack(fill='x',pady=(8,10))
+    groq_panel=ttk.Frame(keys)
+    custom_panel=ttk.Frame(keys)
+    viewed_provider=tk.StringVar(value='groq')
+    api_test_result=tk.StringVar(value='尚未測試')
+    api_test_detail=tk.StringVar(value='使用內建日文圖片，驗證模型與 API 設定。')
+    def show_provider(name):
+        if viewed_provider.get()!=name:set_test_state('idle','尚未測試','使用內建日文圖片，驗證模型與 API 設定。')
+        viewed_provider.set(name)
+        for panel in (groq_panel,custom_panel):panel.pack_forget()
+        (groq_panel if name=='groq' else custom_panel).pack(fill='both',expand=True)
+        provider_status.set('目前使用：'+('Groq' if core.active_provider()=='groq' else '自訂 API'))
+    def use_groq():
+        try:
+            core.select_groq()
+            show_provider('groq')
+            status.set('已切換至 Groq，原有金鑰及設定保留。')
+        except (ValueError,OSError) as exc:messagebox.showerror('無法切換',error(exc),parent=root)
+    btn(selector,'使用 Groq',use_groq).pack(side='left')
+    custom_button=btn(selector,'自訂 API',lambda:show_provider('custom'))
+    custom_button.pack(side='left',padx=8)
+    if MANAGED:
+        custom_button.configure(state='disabled')
+        protected_buttons.append(custom_button)
+    ttk.Label(custom_panel,text='請使用可信且支援圖片輸入的 OpenAI-compatible API。',style='Muted.TLabel').pack(anchor='w')
+    custom_cfg=core.custom_profile()
+    custom_fields={}
+    custom_form=ttk.Frame(custom_panel);custom_form.pack(fill='x',pady=(2,0))
+    custom_form.columnconfigure(1,weight=1)
+    for row,(field,label) in enumerate((('base_url','Base URL'),('model','Model'),('api_key','API Key'))):
+        ttk.Label(custom_form,text=label).grid(row=row,column=0,sticky='w',padx=(0,12),pady=1)
+        v=tk.StringVar(value=custom_cfg.get(field,''))
+        custom_fields[field]=v
+        ttk.Entry(custom_form,textvariable=v,show='●' if field=='api_key' else '').grid(row=row,column=1,sticky='ew',pady=1)
+    ttk.Label(custom_panel,text='額外 API 參數（JSON；留空使用服務預設）').pack(anchor='w',pady=(4,1))
+    editor_frame=ttk.Frame(custom_panel)
+    extra_text=tk.Text(editor_frame,height=4,width=1,wrap='word',font=('TkFixedFont',12),bg=C['bg'],fg=C['ink'],insertbackground=C['ink'],highlightthickness=1,highlightbackground=C['line'],relief='flat',padx=6,pady=4,undo=True)
+    extra_scroll=ttk.Scrollbar(editor_frame,orient='vertical',command=extra_text.yview)
+    extra_text.configure(yscrollcommand=extra_scroll.set)
+    extra_scroll.pack(side='right',fill='y');extra_text.pack(side='left',fill='both',expand=True)
+    extra_text.insert('1.0',core.json.dumps(custom_cfg.get('extra_parameters',{}),ensure_ascii=False,indent=2))
+    psv_effort_choice=tk.BooleanVar(value=custom_cfg.get('psv_reasoning_effort') is True)
+    psv_effort_toggle=ttk.Checkbutton(custom_panel,text='使用 PSV 推理等級（僅覆蓋 reasoning_effort）',variable=psv_effort_choice)
+    psv_effort_toggle.pack(anchor='w',pady=(1,0))
+    def custom_form_config():
+        raw=extra_text.get('1.0','end-1c').strip()
+        try:extra=core.json.loads(raw) if raw else {}
+        except ValueError as exc:raise ValueError('額外參數不是有效的 JSON，請檢查格式。') from exc
+        if not isinstance(extra,dict):raise ValueError('額外參數必須是 JSON 物件，例如 {}。')
+        return core.custom_api_config(*(custom_fields[k].get() for k in ('base_url','model','api_key')),extra_parameters=extra,psv_reasoning_effort=psv_effort_choice.get())
+    def save_custom():
+        try:
+            core.save('custom-api.json',custom_form_config())
+            show_provider('custom')
+            status.set('自訂 API 已儲存並啟用，下次翻譯生效。')
+        except (ValueError,OSError) as exc:messagebox.showerror('無法儲存',error(exc),parent=root)
+    custom_save_button=btn(custom_panel,'儲存並使用自訂 API',save_custom,style='Primary.TButton')
+    custom_save_button.pack(side='bottom',anchor='w',pady=3)
+    editor_frame.pack(fill='both',expand=True,pady=(4,0))
+    test_card=tk.Frame(keys,bg=C['bg'],highlightbackground=C['line'],highlightthickness=1,padx=10,pady=4)
+    test_card.pack(fill='x',pady=(0,5))
+    test_row=tk.Frame(test_card,bg=C['bg']);test_row.pack(fill='x')
+    tk.Label(test_row,text='圖片翻譯測試',font=('TkDefaultFont',14,'bold'),bg=C['bg'],fg=C['ink']).pack(side='left')
+    api_test_label=tk.Label(test_row,textvariable=api_test_result,font=('TkDefaultFont',11,'bold'),fg=C['muted'],bg=C['bg'])
+    api_test_label.pack(side='left',padx=12)
+    def set_test_state(state,headline,detail):
+        api_test_result.set(headline);api_test_detail.set(detail)
+        api_test_label.configure(fg={'idle':C['muted'],'working':C['accent'],'success':C['green'],'error':'#B42318'}[state])
+    def run_api_test():
+        try:cfg=custom_form_config() if viewed_provider.get()=='custom' else None
+        except (ValueError,OSError) as exc:set_test_state('error','設定錯誤',error(exc));return
+        set_test_state('working','測試中…','正在送出日文圖片，等待模型回覆。')
+        def show_result(result):
+            headline,detail=core.api_test_feedback(result)
+            set_test_state('success' if result.get('translation_status')=='translated' else 'error',headline,detail)
+        def perform():
+            try:return core.test_api_translation(cfg)
+            except ValueError as exc:return {'translation_status':str(exc)}
+            except Exception as exc:return {'translation_status':'api_error','error':type(exc).__name__}
+        task('測試圖片翻譯',perform,show_result)
+    api_test_button=btn(test_row,'測試翻譯',run_api_test,style='Primary.TButton')
+    api_test_button.pack(side='right')
+    test_body=tk.Frame(test_card,bg=C['bg']);test_body.pack(fill='x',pady=(5,0))
+    test_body.columnconfigure(0,weight=1,uniform='test');test_body.columnconfigure(1,weight=1,uniform='test')
+    for col,pane_heading,value in [(0,'日文測試圖',None),(1,'翻譯結果 / 排查提示',api_test_detail)]:
+        pane=tk.Frame(test_body,bg=C['paper'],padx=8,pady=5);pane.grid(row=0,column=col,sticky='nsew',padx=(0,4) if col==0 else (4,0))
+        tk.Label(pane,text=pane_heading,font=('TkDefaultFont',10),bg=C['paper'],fg=C['muted']).pack(anchor='w')
+        label=tk.Label(pane,text=core.API_TEST_SENTENCE if value is None else '',textvariable=value,font=('TkDefaultFont',12),bg=C['paper'],fg=C['ink'],wraplength=285,justify='left',anchor='w')
+        label.pack(fill='x',anchor='w')
+        pane.bind('<Configure>',lambda event,l=label:l.configure(wraplength=max(100,event.width-16)))
+    ttk.Label(groq_panel,text='Groq API Key',style='Sub.TLabel').pack(anchor='w')
+    key_intro=ttk.Label(groq_panel,text='用量是上次呼叫 Groq 回傳的數字。\n可先取得 Groq Key（每個帳號有免費額度）。可用多個帳號申請多個 api Key，每個 Key 會自動輪流使用，避免達到分鐘限額',style='Muted.TLabel',wraplength=600,justify='left')
     key_intro.pack(anchor='w',pady=(5,9))
     keys.bind('<Configure>',lambda event:key_intro.configure(wraplength=max(200,event.width-44)))
-    key_input=ttk.Frame(keys);key_input.pack(fill='x',pady=6)
+    key_input=ttk.Frame(groq_panel);key_input.pack(fill='x',pady=6)
     entry=ttk.Entry(key_input,show='●');entry.pack(side='left',fill='x',expand=True,padx=(0,8))
-    key_list_frame=ttk.Frame(keys)
+    key_list_frame=ttk.Frame(groq_panel)
     key_canvas=tk.Canvas(key_list_frame,bg=C['paper'],bd=0,highlightthickness=0,width=1,height=1)
     key_scroll=ttk.Scrollbar(key_list_frame,orient='vertical',command=key_canvas.yview)
     key_canvas.configure(yscrollcommand=key_scroll.set)
@@ -490,13 +582,14 @@ def main():
         value=entry.get().strip();entry.delete(0,'end')
         task('儲存 API Key',lambda:core.add_key(value),lambda _:refresh_keys())
     btn(key_input,'新增 Key',add,style='Primary.TButton').pack(side='right')
-    kb=ttk.Frame(keys);kb.pack(fill='x')
+    kb=ttk.Frame(groq_panel);kb.pack(fill='x')
     key_count=tk.StringVar(value='')
     ttk.Label(kb,textvariable=key_count,style='Muted.TLabel').pack(side='left')
     btn(kb,'取得 Groq Key',lambda:open_url('https://console.groq.com/keys')).pack(side='right')
     btn(kb,'更新用量',refresh_keys).pack(side='right',padx=6)
     key_list_frame.pack(fill='both',expand=True,pady=(12,0))
     refresh_keys()
+    show_provider(core.active_provider() if not MANAGED else 'groq')
     # Installation
     ttk.Label(install,text='3. 安裝到 PS Vita',style='Sub.TLabel').pack(anchor='w')
     line(install,'需要已破解的 PSV 和 VitaShell。\n先完成 API 與連線設定，再產生專屬 VPK。')
@@ -551,8 +644,8 @@ def main():
     prompt_text.bind('<KeyRelease>',prompt_dirty)
     # Help
     ttk.Label(help_tab,text='開始使用',style='Sub.TLabel').pack(anchor='w')
-    line(help_tab,'已連結現有背景服務；變更連線需確認。\nPSV 安裝：產生一個專屬 VPK 並在 VitaShell 安裝。\n遊戲內：點齒輪框選對話，按「譯」。' if MANAGED else 'API 管理：新增自己的 Groq Key。\n連線設定：選擇區網或遠端並儲存。\nPSV 安裝：產生一個專屬 VPK 並在 VitaShell 安裝。\n首頁：啟動翻譯服務；遠端模式另啟用 Funnel。\n遊戲內：點齒輪框選對話，按「譯」。')
-    line(help_tab,'畫面會傳送到 Groq。請勿翻譯含私人資料的畫面。\n電腦不能休眠。429＝額度不足，稍後再試。')
+    line(help_tab,'已連結現有背景服務；變更連線需確認。\nPSV 安裝：產生一個專屬 VPK 並在 VitaShell 安裝。\n遊戲內：點齒輪框選對話，按「譯」。' if MANAGED else 'API 管理：新增 Groq Key 或設定自訂圖片翻譯 API。\n連線設定：選擇區網或遠端並儲存。\nPSV 安裝：產生一個專屬 VPK 並在 VitaShell 安裝。\n首頁：啟動翻譯服務；遠端模式另啟用 Funnel。\n遊戲內：點齒輪框選對話，按「譯」。')
+    line(help_tab,'畫面會傳送到目前選擇的 API 服務。請勿翻譯含私人資料的畫面。\n電腦不能休眠。429＝額度不足，稍後再試。')
     line(help_tab,'桌面版使用 AI 看圖，不必安裝 OCR。\nWindows 若出現方框字，請安裝繁體中文系統字型。')
     btn(help_tab,'開啟應用程式資料／日誌',lambda:open_folder(core.DATA)).pack(anchor='w')
     btn(help_tab,'專案與問題回報',lambda:open_url('https://github.com/losyoply/translate-vita/issues')).pack(anchor='w',pady=6)
@@ -609,7 +702,7 @@ def main():
             assert save_button.winfo_rooty()<prompt_text.winfo_rooty()
             print('Prompt toolbar visible at minimum window size',flush=True)
             for i in range(8):core.add_key('gsk_'+str(i)*110)
-            refresh_keys();navigate(keys,'API 金鑰','管理 Groq 金鑰與用量快照');root.update_idletasks();root.update()
+            refresh_keys();navigate(keys,'API 金鑰','管理 Groq 或自訂 API');root.update_idletasks();root.update()
             assert len(key_labels)==8 and key_canvas.winfo_height()>100
             assert key_canvas.bbox('all')[2]<=key_canvas.winfo_width()
             for field in key_labels:
@@ -621,6 +714,21 @@ def main():
                 field.xview_moveto(0)
             assert key_canvas.yview()[1]<1
             print('Eight long keys scroll independently; no page-level horizontal overflow at minimum window size',flush=True)
+            show_provider('custom');root.update_idletasks();root.update()
+            assert custom_panel.winfo_ismapped()
+            for name,value in [('base_url','https://example.invalid/v1'),('model','vision-test'),('api_key','test-key')]:custom_fields[name].set(value)
+            extra_text.delete('1.0','end');extra_text.insert('1.0','{"enable_thinking": false, "temperature": 0.3}');root.update_idletasks();root.update()
+            assert extra_text.winfo_ismapped() and custom_save_button.winfo_ismapped() and psv_effort_toggle.winfo_ismapped()
+            assert api_test_button.winfo_ismapped() and api_test_label.winfo_ismapped()
+            psv_effort_choice.set(True)
+            assert custom_save_button.winfo_rooty()+custom_save_button.winfo_height()<=root.winfo_rooty()+root.winfo_height()
+            save_custom()
+            assert core.active_provider()=='custom'
+            assert core.custom_profile()['extra_parameters']=={'enable_thinking':False,'temperature':0.3}
+            assert core.custom_profile()['psv_reasoning_effort'] is True
+            use_groq()
+            assert core.active_provider()=='groq' and len(core.key_rows())==8
+            print('Custom API settings and switching preserve Groq keys',flush=True)
             close()
         root.after(250,check_prompt_layout)
     root.mainloop()
@@ -659,7 +767,51 @@ def self_test():
     svc=core.Services()
     try:
         svc.start()
-        assert requests.get(f'http://127.0.0.1:{core.API_PORT}/api/status',timeout=5).json()['provider']=='groq'
+        status_url=f'http://127.0.0.1:{core.API_PORT}/api/status'
+        assert requests.get(status_url,timeout=5).json()['provider']=='groq'
+        original=core.read('translation.json')
+        core.save_custom_api('https://example.invalid/v1/','vision-test','custom-test')
+        assert core.api_configured() and core.active_provider()=='custom'
+        api_status=requests.get(status_url,timeout=5).json()
+        assert api_status['provider']=='custom' and api_status['model']=='vision-test' and api_status['translation_configured']
+        assert 'api_key' not in api_status
+        assert core.read('translation.json')==original
+        assert core.custom_profile()['extra_parameters']=={}
+        assert core.custom_profile()['psv_reasoning_effort'] is False
+        core.save_custom_api('https://example.invalid/v1','vision-test','custom-test',{'enable_thinking':False,'temperature':0.3},psv_reasoning_effort=True)
+        assert core.custom_profile()['extra_parameters']=={'enable_thinking':False,'temperature':0.3}
+        assert core.custom_profile()['psv_reasoning_effort'] is True
+        # The test uses the same multimodal translation path without saving or switching provider.
+        import server,base64,io
+        from PIL import Image
+        before=core.custom_profile()
+        test_cfg=core.custom_api_config('https://example.invalid/v1','another-model','test-key',{'temperature':0.4},True)
+        class TestResponse:
+            def raise_for_status(self):pass
+            def json(self):return {'choices':[{'finish_reason':'stop','message':{'content':'明天也在這裡見面吧。'}}]}
+        with patch.object(server.requests,'post',return_value=TestResponse()) as post:
+            result=core.test_api_translation(test_cfg)
+            assert result['translation']=='明天也在這裡見面吧。'
+            body=post.call_args.kwargs['json']
+            assert body['model']=='another-model' and body['temperature']==0.4 and body['reasoning_effort']=='low'
+            data=body['messages'][1]['content'][1]['image_url']['url']
+            with Image.open(io.BytesIO(base64.b64decode(data.split(',',1)[1]))) as im:
+                assert im.size==(1280,224) and im.convert('L').getextrema()[0]<200
+            assert post.call_count==1
+        assert core.custom_profile()==before and core.read('translation.json')==original
+        for invalid in ([],{'stream':True},{'messages':[]},{'model':'other'},{'temperature':float('nan')}):
+            try:core.save_custom_api('https://example.invalid/v1','vision-test','custom-test',invalid)
+            except ValueError:pass
+            else:raise AssertionError('Invalid extra parameters accepted')
+        assert core.admin.pool_status()[33]==0
+        with patch.object(core.admin,'CONFIG',core.PRIVATE/'not-configured.json'):
+            assert core.admin.pool_status()[33]==0
+        with patch.object(core,'key_rows',return_value=[]):
+            assert core.api_configured()
+            core.export_files(core.DATA/'export')
+        core.select_groq()
+        assert requests.get(status_url,timeout=5).json()['provider']=='groq'
+        assert core.read('translation.json')==original and core.custom_profile()['api_key']=='custom-test'
         for path in ('/','/docs','/redoc','/openapi.json','/api/prompt'):
             assert requests.get(f'http://127.0.0.1:{core.API_PORT}{path}',timeout=5).status_code==404
         assert core.prompt_store.load(core.PRIVATE)==core.prompt_store.DEFAULT_PROMPT

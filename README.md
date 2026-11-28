@@ -24,7 +24,16 @@ Windows： 在終端機（Terminal）執行 powercfg /change standby-timeout-ac 
 
 ## 3. 設定 API Key
 
-每個帳號有免費限額，可以不同帳號多搞幾個！會自動輪流用每個key呼叫避免限額。
+在電腦端「API 金鑰」選擇 Groq 或自訂 API。
+
+- **Groq**：沿用原有的 Key 管理與自動輪替，已儲存的 Key 不需重新輸入。
+- **自訂 API**：若無法使用 Groq，可填入其他支援圖片輸入的 OpenAI-compatible API 的 Base URL（例如 `https://example.com/v1`）、完整 Model ID 與 API Key，再按「儲存並使用自訂 API」。請勿將 `/chat/completions` 加在 Base URL 末尾。
+
+自訂 API 的金鑰與 Groq 分開儲存，可隨時切換回 Groq。自訂 API 不提供 Groq 額度統計及多 Key 輪替，模型與費用以你選擇的服務為準。截圖會傳送至所選的服務。
+
+按「測試翻譯」可使用內建日文圖片測試當前頁面的 API，顯示譯文、耗時或錯誤。自訂 API 使用目前表單內容（不需先儲存），不會改變已儲存的設定。測試不需連接 PSV，但會消耗一次實際 API 請求；若啟用 PSV 推理等級，測試使用 low。
+
+自訂 API 可依模型文件填寫「額外 API 參數（JSON）」，例如 `{"temperature": 0.2, "enable_thinking": false}`。留空或填 `{}` 使用服務預設。額外參數會直接加入請求；`model`、`messages`、`stream` 由程式管理，不可覆蓋。若模型支援 Groq 相同的 `reasoning_effort` 參數，可勾選「使用 PSV 推理等級」：僅此欄位會隨 PSV 的 none/low/medium/high 變化，並覆蓋 JSON 內同名欄位，其餘參數維持原值。預設不勾選，避免不支援此參數的模型報錯。Groq 仍使用原本的 PSV 推理等級。
 ![截圖_2026-11-28_中午12.02.50](docs/screenshots/readme/01-api.jpg)
 
 

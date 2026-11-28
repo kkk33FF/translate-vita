@@ -121,7 +121,8 @@ def record(key,response):
     except OSError:pass
 
 def status():
-    cfg=json.loads(CONFIG.read_text())
+    custom=read_json(PRIVATE/'custom-api.json',{}) or {}
+    cfg={} if custom.get('active') is True else read_json(CONFIG,{})
     key=cfg.get('api_key','') if cfg.get('provider')=='groq' else ''
     try:u=read_json(USAGE.with_name('groq-usage-'+identity(key)+'.json'),None)
     except (OSError,ValueError):u=None
@@ -153,7 +154,8 @@ def key_list(cfg):
     return out[:MAX_KEYS]
 
 def pool_status():
-    cfg=json.loads(CONFIG.read_text())
+    custom=read_json(PRIVATE/'custom-api.json',{}) or {}
+    cfg={} if custom.get('active') is True else read_json(CONFIG,{})
     keys=view_order(cfg)
     # Selected quota view is first; routing order is independent.
     return status()+bytes([len(keys)])+b''.join(k[-4:].encode('ascii') for k in keys).ljust(MAX_KEYS*4,b'-')

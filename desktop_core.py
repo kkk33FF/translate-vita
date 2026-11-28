@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import zipfile
+from urllib.parse import urlsplit
 
 SOURCE=Path(__file__).resolve().parent
 RESOURCE=Path(getattr(sys,'_MEIPASS',SOURCE))
@@ -84,6 +85,97 @@ def add_key(value):
     else:
         try:admin.pool_change(b'A',value)
         except ValueError as exc:raise ValueError('Key 重複、格式錯誤或已達 8 組。') from exc
+
+def custom_profile():
+    return read('custom-api.json',{}) or {}
+
+def active_provider():
+    return 'custom' if custom_profile().get('active') is True else 'groq'
+
+def custom_api_config(base_url,model,api_key,extra_parameters=None,psv_reasoning_effort=False):
+    base_url=base_url.strip().rstrip('/')
+    model=model.strip()
+    api_key=api_key.strip()
+    try:
+        url=urlsplit(base_url)
+        valid=(url.scheme=='https' or (url.scheme=='http' and url.hostname in ('localhost','127.0.0.1','::1')))
+        valid=valid and bool(url.hostname) and not (url.username or url.password or url.query or url.fragment) and not base_url.endswith('/chat/completions')
+        _=url.port
+    except ValueError:
+        valid=False
+    if not valid:raise ValueError('請輸入有效的 HTTPS Base URL（本機可使用 HTTP），不要包含 /chat/completions。')
+    if not model or not api_key or any(c in api_key for c in '\r\n'):
+        raise ValueError('請填寫模型名稱與 API Key。')
+    if extra_parameters is None:extra_parameters={}
+    if not isinstance(extra_parameters,dict) or any(not isinstance(k,str) for k in extra_parameters):
+        raise ValueError('額外參數必須是 JSON 物件。')
+    if {'model','messages','stream'} & extra_parameters.keys():
+        raise ValueError('model、messages、stream 由程式管理，請勿重複設定。')
+    try:json.dumps(extra_parameters,allow_nan=False)
+    except (ValueError,TypeError) as exc:raise ValueError('額外參數包含無效的 JSON 值。') from exc
+    return {'active':True,'base_url':base_url,'model':model,'api_key':api_key,'extra_parameters':extra_parameters,'psv_reasoning_effort':psv_reasoning_effort is True}
+
+def save_custom_api(base_url,model,api_key,extra_parameters=None,psv_reasoning_effort=False):
+    save('custom-api.json',custom_api_config(base_url,model,api_key,extra_parameters,psv_reasoning_effort))
+
+API_TEST_SENTENCE='明日もここで会いましょう。'
+
+def api_test_feedback(result):
+    state=result.get('translation_status')
+    if state=='translated':
+        return ('翻譯成功 · %.1f 秒'%result['elapsed'],' '.join(result['translation'].split())[:180])
+    http=result.get('http_status')
+    code=result.get('error') or state or 'unknown'
+    hints={
+        400:'檢查模型是否支援圖片輸入、額外參數是否相容。',
+        401:'請確認 API Key 正確，且與服務站點相符。',
+        402:'請確認帳戶餘額或模型使用權限。',
+        403:'請檢查模型權限、帳戶或地區限制。',
+        404:'請確認 Base URL 和完整 Model ID。',
+        422:'請檢查 JSON 參數及圖片輸入格式。',
+        429:'已達服務限額，請稍後再試。',
+    }
+    hint=hints.get(http)
+    if not hint:
+        if isinstance(http,int) and http>=500:hint='服務商暫時異常，請稍後再試。'
+        else:hint={'incomplete_response':'輸出未完成，請檢查 token 上限或推理設定。','invalid_image_response':'模型回傳格式不符合純文字翻譯。','empty':'模型未辨識到測試圖片的文字。','ReadTimeout':'API 回應逾時，請確認模型與網路。','ConnectionError':'無法連接 API，請確認網路及 Base URL。'}.get(code,'請檢查 API 設定及服務商文件。')
+    return (f"測試失敗 · {'HTTP '+str(http)+' · ' if http else ''}{code}",hint)
+
+def test_api_translation(custom=None,effort='low'):
+    """Test the selected provider using a synthetic screenshot, without saving settings."""
+    from PIL import Image,ImageDraw,ImageFont
+    from subtitle_bitmap import FONT
+    import server
+    if custom is None:
+        cfg=read('translation.json',{}) or {}
+        if not admin.key_list(cfg):raise ValueError('請先新增 Groq API Key。')
+        cfg={**cfg,'provider':'groq','timeout_seconds':45}
+    else:
+        cfg={**custom,'provider':'custom','timeout_seconds':45}
+    if sys.platform=='darwin':
+        candidates=['/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc',FONT]
+    elif os.name=='nt':
+        fonts=Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts'
+        candidates=[fonts/'msgothic.ttc',fonts/'YuGothR.ttc',FONT]
+    else:candidates=[FONT]
+    for path in candidates:
+        try:font=ImageFont.truetype(str(path),32);break
+        except OSError:continue
+    else:raise ValueError('找不到測試圖片所需的日文字型。')
+    im=Image.new('RGB',(640,112),'#ffffff')
+    ImageDraw.Draw(im).text((24,36),API_TEST_SENTENCE,font=font,fill='#172033')
+    started=time.monotonic()
+    regions,_=server.translate_image(im,server.Analyze(reasoning_effort=effort),cfg=cfg)
+    return {**regions[0],'elapsed':time.monotonic()-started}
+
+def select_groq():
+    profile=custom_profile()
+    if profile:save('custom-api.json',{**profile,'active':False})
+
+def api_configured():
+    if active_provider()=='custom':
+        return all(custom_profile().get(k) for k in ('base_url','model','api_key'))
+    return bool(key_rows())
 
 def key_rows(*, reveal=False):
     cfg=read('translation.json',{})
@@ -172,7 +264,7 @@ def pairing_bytes(host,port,token,point):
 def export_files(destination,cfg=None,existing_only=False):
     cfg=cfg or read('native-remote.json')
     if not cfg:raise ValueError('請先儲存連線設定。')
-    if not key_rows():raise ValueError('請先新增 Groq API Key。')
+    if not api_configured():raise ValueError('請先完成 API 設定。')
     dest=Path(destination)
     dest.mkdir(parents=True,exist_ok=True,mode=0o700)
     if existing_only and not all((PRIVATE/n).is_file() for n in ('psv-tls-cert.pem','psv-tls-key.pem','manager-admin.json')):
@@ -279,7 +371,7 @@ class Services:
         if self.running():return
         self.stop()
         cfg=read('native-remote.json')
-        if not cfg or not key_rows():raise ValueError('請先設定連線與 API Key。')
+        if not cfg or not api_configured():raise ValueError('請先設定連線與 API Key。')
         for addr,port in [('127.0.0.1',API_PORT),(cfg['bind_host'],PORT)]:
             with socket.socket() as probe:probe.bind((addr,port))
         from PIL import ImageFont

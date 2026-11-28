@@ -51,6 +51,12 @@ def settings():
     # Local configuration is intentionally outside source control. Never return secrets.
     p = PRIVATE / 'translation.json'
     raw = json.loads(p.read_text()) if p.exists() else {}
+    custom=groq_admin.read_json(PRIVATE/'custom-api.json',{}) or {}
+    if custom.get('active') is True:
+        return {'provider':'custom','base_url':custom.get('base_url',''),
+                'model':custom.get('model',''),'api_key':custom.get('api_key',''),
+                'extra_parameters':custom.get('extra_parameters',{}),
+                'psv_reasoning_effort':custom.get('psv_reasoning_effort') is True,'timeout_seconds':45}
     cfg = {k: os.getenv(env) or raw.get(k, '') for k, env in
             [('base_url', 'PSV_TRANSLATION_BASE_URL'), ('model', 'PSV_TRANSLATION_MODEL'),
              ('api_key', 'PSV_TRANSLATION_API_KEY')]}
@@ -99,8 +105,8 @@ def upstream(cfg, prompt, data, effort='low', image_url=None):
     if cfg['api_key']:
         headers['Authorization'] = 'Bearer ' + cfg['api_key']
     source = json.dumps(data, ensure_ascii=False)
-    # This project now has one supported route: Groq image translation.
-    if cfg['provider'] != 'groq' or cfg['base_url'].rstrip('/') != 'https://api.groq.com/openai/v1' or cfg['model'] != 'qwen/qwen3.8-27b' or not cfg['api_key']:
+    is_groq=cfg['provider']=='groq'
+    if not all(cfg.get(k) for k in ('base_url','model','api_key')) or cfg['provider'] not in ('groq','custom') or (is_groq and (cfg['base_url'].rstrip('/') != 'https://api.groq.com/openai/v1' or cfg['model'] != 'qwen/qwen3.8-27b')):
         return {'translation':None,'translation_status':'not_configured'}
     if effort not in EFFORT_CAP or image_url is None:
         return {'translation':None,'translation_status':'api_error','error':'invalid_image_request'}
@@ -110,18 +116,32 @@ def upstream(cfg, prompt, data, effort='low', image_url=None):
                'messages':[{'role':'system','content':prompt},
                            {'role':'user','content':[{'type':'text','text':source},
                                {'type':'image_url','image_url':{'url':image_url}}]}]}
-    try:
-        request_key,request_seq=groq_admin.reserve(len((prompt+source).encode('utf-8'))+64+2048,EFFORT_CAP[effort])
-        headers['Authorization']='Bearer '+request_key
-    except groq_admin.RoutingLimit as e:
-        return {'translation':None,'translation_status':'api_error','error':str(e)}
-    except (OSError,ValueError):
-        return {'translation':None,'translation_status':'api_error','error':'routing_unavailable'}
+    if is_groq:
+        try:
+            request_key,request_seq=groq_admin.reserve(len((prompt+source).encode('utf-8'))+64+2048,EFFORT_CAP[effort])
+            headers['Authorization']='Bearer '+request_key
+        except groq_admin.RoutingLimit as e:
+            return {'translation':None,'translation_status':'api_error','error':str(e)}
+        except (OSError,ValueError):
+            return {'translation':None,'translation_status':'api_error','error':'routing_unavailable'}
+    else:
+        for key in ('reasoning_effort','reasoning_format','max_completion_tokens','temperature'):
+            payload.pop(key,None)
+        extra=cfg.get('extra_parameters',{})
+        if not isinstance(extra,dict) or {'model','messages','stream'} & extra.keys():
+            return {'translation':None,'translation_status':'api_error','error':'invalid_extra_parameters'}
+        try:json.dumps(extra,allow_nan=False)
+        except (ValueError,TypeError):
+            return {'translation':None,'translation_status':'api_error','error':'invalid_extra_parameters'}
+        payload.update(extra)
+        if cfg.get('psv_reasoning_effort') is True:
+            payload['reasoning_effort']=effort
     try:
         response = requests.post(cfg['base_url'].rstrip('/') + '/chat/completions', headers=headers,
                                  json=payload, timeout=(3, cfg['timeout_seconds']), allow_redirects=False)
-        groq_admin.finish(request_seq,response)
-        groq_admin.record(request_key,response)
+        if is_groq:
+            groq_admin.finish(request_seq,response)
+            groq_admin.record(request_key,response)
         response.raise_for_status()
         choice=response.json()['choices'][0]
         if choice.get('finish_reason')!='stop':
@@ -133,7 +153,10 @@ def upstream(cfg, prompt, data, effort='low', image_url=None):
         status_code = e.response.status_code if e.response is not None else None
         code = None
         try:
-            candidate = e.response.json().get('error', {}).get('code')
+            body=e.response.json()
+            detail=body.get('error')
+            candidate=detail.get('code') if isinstance(detail,dict) else body.get('code')
+            if type(candidate) is int and 0<=candidate<=999999999:candidate=str(candidate)
             if isinstance(candidate, str) and re.fullmatch(r'[a-zA-Z0-9_\-]{1,80}', candidate):
                 code = candidate
         except (ValueError, AttributeError, TypeError):
@@ -145,10 +168,10 @@ def upstream(cfg, prompt, data, effort='low', image_url=None):
     return {'translation': value, 'translation_status': 'translated'}
 
 
-def translate_image(im, req):
+def translate_image(im, req, *, cfg=None):
     """One bounded image request per selected rectangle; never run OCR in this mode."""
-    cfg=settings()
-    if cfg['provider']!='groq':raise HTTPException(503,'Image mode requires Groq')
+    if cfg is None:cfg=settings()
+    if cfg['provider'] not in ('groq','custom'):raise HTTPException(503,'Image translation is not configured')
     regions=req.regions or [Region(bbox=[0,0,im.width,im.height],orientation='auto')]
     results=[];calls=0
     with TRANSLATION_LOCK:
@@ -161,7 +184,7 @@ def translate_image(im, req):
             if max(crop.size)<=700:crop=crop.resize((w*2,h*2),Image.Resampling.LANCZOS)
             buf=io.BytesIO();crop.save(buf,format='PNG')
             data='data:image/png;base64,'+base64.b64encode(buf.getvalue()).decode('ascii')
-            r={'bbox':region.bbox,'orientation':region.orientation,'text':'','confidence':None,'id':f'r{i+1}','engine':'groq-vision'}
+            r={'bbox':region.bbox,'orientation':region.orientation,'text':'','confidence':None,'id':f'r{i+1}','engine':'groq-vision' if cfg['provider']=='groq' else 'custom-vision'}
             result=upstream(cfg,prompt,{'context':req.context,'task':'辨識並翻譯此圖'},req.reasoning_effort,data);calls+=1
             if result['translation_status']=='translated':
                 value=result['translation'].strip()
@@ -179,7 +202,7 @@ def translate_image(im, req):
 @app.get('/api/status')
 def status():
     cfg = settings()
-    return {'mode':'image', 'translation_configured': bool(cfg['provider']=='groq' and cfg['base_url'] and cfg['model'] and cfg['api_key']), 'model': cfg['model'] or None, 'provider': cfg['provider']}
+    return {'mode':'image', 'translation_configured': bool(cfg['provider'] in ('groq','custom') and cfg['base_url'] and cfg['model'] and cfg['api_key']), 'model': cfg['model'] or None, 'provider': cfg['provider']}
 
 
 @app.get('/api/images')

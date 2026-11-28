@@ -66,4 +66,48 @@ class ImageTranslationTest(unittest.TestCase):
             self.assertEqual(post.call_args.kwargs['json']['messages'][1]['content'][1]['type'],'image_url')
             self.assertFalse(post.call_args.kwargs['allow_redirects'])
 
+    def test_custom_vision_does_not_use_groq_routing(self):
+        cfg={'provider':'custom','base_url':'https://example.invalid/v1','model':'vision-test','api_key':'custom-test','timeout_seconds':45}
+        class Response:
+            def raise_for_status(self):pass
+            def json(self):return {'choices':[{'finish_reason':'stop','message':{'content':'你好。'}}]}
+        with patch.object(server,'settings',return_value=cfg), patch.object(server.groq_admin,'reserve') as reserve, patch.object(server.groq_admin,'record') as record, patch.object(server.requests,'post',return_value=Response()) as post:
+            self.assertTrue(server.status()['translation_configured'])
+            result=server.analyze(self.request())
+            self.assertEqual(result['regions'][0]['translation'],'你好。')
+            reserve.assert_not_called()
+            record.assert_not_called()
+            self.assertEqual(post.call_args.args[0],'https://example.invalid/v1/chat/completions')
+            self.assertEqual(post.call_args.kwargs['headers']['Authorization'],'Bearer custom-test')
+            payload=post.call_args.kwargs['json']
+            self.assertEqual(payload['model'],'vision-test')
+            self.assertNotIn('reasoning_effort',payload)
+            self.assertNotIn('reasoning_format',payload)
+            self.assertEqual(payload['messages'][1]['content'][1]['type'],'image_url')
+            self.assertFalse(post.call_args.kwargs['allow_redirects'])
+
+    def test_custom_extra_parameters_are_independent_of_psv_effort(self):
+        cfg={'provider':'custom','base_url':'https://example.invalid/v1','model':'vision-test','api_key':'custom-test','timeout_seconds':45}
+        class Response:
+            def raise_for_status(self):pass
+            def json(self):return {'choices':[{'finish_reason':'stop','message':{'content':'你好。'}}]}
+        cases=[{}, {'reasoning_effort':'low','temperature':0.2}, {'enable_thinking':False,'max_tokens':2048}, {'thinking_budget':512,'top_p':0.9,'chat_template_kwargs':{'enable_thinking':True}}]
+        with patch.object(server.requests,'post',return_value=Response()) as post:
+            for extra in cases:
+                for effort in ('none','low','medium','high'):
+                    with self.subTest(extra=extra,effort=effort):
+                        result=server.upstream(dict(cfg,extra_parameters=extra),server.IMAGE_PROMPT,{},effort,'data:image/png;base64,dummy')
+                        self.assertEqual(result['translation_status'],'translated')
+                        body=post.call_args.kwargs['json']
+                        self.assertEqual({k:v for k,v in body.items() if k not in ('model','messages','stream')},extra)
+                        result=server.upstream(dict(cfg,extra_parameters=extra,psv_reasoning_effort=True),server.IMAGE_PROMPT,{},effort,'data:image/png;base64,dummy')
+                        self.assertEqual(result['translation_status'],'translated')
+                        body=post.call_args.kwargs['json']
+                        self.assertEqual({k:v for k,v in body.items() if k not in ('model','messages','stream')},{**extra,'reasoning_effort':effort})
+            post.reset_mock()
+            for invalid in ([],{'model':'other'},{'messages':[]},{'stream':True},{'temperature':float('nan')}):
+                result=server.upstream(dict(cfg,extra_parameters=invalid),server.IMAGE_PROMPT,{},'low','data:image/png;base64,dummy')
+                self.assertEqual(result['error'],'invalid_extra_parameters')
+            post.assert_not_called()
+
 if __name__=='__main__':unittest.main()
