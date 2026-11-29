@@ -370,11 +370,23 @@ def main():
         c=require_saved()
         if not c:return
         if not messagebox.askyesno('啟用遠端通道','啟用後會公開加密接收端，只有持有專屬憑證的裝置能使用。確定啟用？',parent=root):return
-        def run():
-            if not services.running():services.start()
-            services.enable_funnel()
         connection_verified.set(False);network_result.set('')
-        task('啟動服務及遠端通道',run,lambda _:network_result.set('請測試連線；若要求批准，先開啟批准頁面。'))
+        def launch(approved=None):
+            def run():
+                if not services.running():services.start()
+                return services.enable_funnel(approved)
+            def done(conflict):
+                if conflict is None:
+                    network_result.set('請測試連線；若要求批准，先開啟批准頁面。');return
+                owner=conflict.get('owner')
+                kind='Funnel' if conflict['public'] else 'Serve'
+                detail=f"Port {conflict['port']} · {kind}\n轉發至：{conflict['mapping']['TCPForward']}"
+                if owner:detail+=f"\n前景程序 PID：{owner['pid']}"
+                if messagebox.askyesno('遠端通道已被佔用',detail+'\n\n是否停止此通道並重新啟用 VitaTranslate？其他通道不會受到影響。',parent=root):
+                    launch(conflict)
+                else:network_result.set('已取消，保留原本通道。')
+            task('啟動服務及遠端通道',run,done)
+        launch()
     def approve():
         if not require_saved():return
         task('尋找官方批准頁',core.funnel_approval_url,lambda url:(open_url(url),network_result.set('完成瀏覽器批准後，再按「啟用遠端通道」，然後測試。')))
@@ -419,21 +431,25 @@ def main():
     custom_panel=ttk.Frame(keys)
     viewed_provider=tk.StringVar(value='groq')
     api_test_result=tk.StringVar(value='尚未測試')
-    api_test_detail=tk.StringVar(value='使用內建日文圖片，驗證模型與 API 設定。')
+    api_test_detail=tk.StringVar(value='使用目前已啟用的 API 與模型進行測試。')
+    def refresh_provider_status():
+        name='Groq' if core.active_provider()=='groq' else '自訂 API'
+        provider_status.set('目前使用：'+name+('（尚未設定 API Key）' if not core.api_configured() else ''))
     def show_provider(name):
-        if viewed_provider.get()!=name:set_test_state('idle','尚未測試','使用內建日文圖片，驗證模型與 API 設定。')
         viewed_provider.set(name)
         for panel in (groq_panel,custom_panel):panel.pack_forget()
         (groq_panel if name=='groq' else custom_panel).pack(fill='both',expand=True)
-        provider_status.set('目前使用：'+('Groq' if core.active_provider()=='groq' else '自訂 API'))
+        refresh_provider_status()
     def use_groq():
         try:
             core.select_groq()
+            set_test_state('idle','尚未測試','使用目前已啟用的 API 與模型進行測試。')
             show_provider('groq')
             status.set('已切換至 Groq，原有金鑰及設定保留。')
         except (ValueError,OSError) as exc:messagebox.showerror('無法切換',error(exc),parent=root)
-    btn(selector,'使用 Groq',use_groq).pack(side='left')
-    custom_button=btn(selector,'自訂 API',lambda:show_provider('custom'))
+    groq_tab_button=btn(selector,'Groq 設定',lambda:show_provider('groq'))
+    groq_tab_button.pack(side='left')
+    custom_button=btn(selector,'自訂 API 設定',lambda:show_provider('custom'))
     custom_button.pack(side='left',padx=8)
     if MANAGED:
         custom_button.configure(state='disabled')
@@ -467,6 +483,7 @@ def main():
     def save_custom():
         try:
             core.save('custom-api.json',custom_form_config())
+            set_test_state('idle','尚未測試','使用目前已啟用的 API 與模型進行測試。')
             show_provider('custom')
             status.set('自訂 API 已儲存並啟用，下次翻譯生效。')
         except (ValueError,OSError) as exc:messagebox.showerror('無法儲存',error(exc),parent=root)
@@ -474,23 +491,23 @@ def main():
     custom_save_button.pack(side='bottom',anchor='w',pady=3)
     editor_frame.pack(fill='both',expand=True,pady=(4,0))
     test_card=tk.Frame(keys,bg=C['bg'],highlightbackground=C['line'],highlightthickness=1,padx=10,pady=4)
-    test_card.pack(fill='x',pady=(0,5))
+    test_card.pack(side='bottom',fill='x',pady=(8,0))
     test_row=tk.Frame(test_card,bg=C['bg']);test_row.pack(fill='x')
-    tk.Label(test_row,text='圖片翻譯測試',font=('TkDefaultFont',14,'bold'),bg=C['bg'],fg=C['ink']).pack(side='left')
+    tk.Label(test_row,text='圖片翻譯測試（目前使用）',font=('TkDefaultFont',13,'bold'),bg=C['bg'],fg=C['ink']).pack(side='left')
     api_test_label=tk.Label(test_row,textvariable=api_test_result,font=('TkDefaultFont',11,'bold'),fg=C['muted'],bg=C['bg'])
     api_test_label.pack(side='left',padx=12)
     def set_test_state(state,headline,detail):
         api_test_result.set(headline);api_test_detail.set(detail)
         api_test_label.configure(fg={'idle':C['muted'],'working':C['accent'],'success':C['green'],'error':'#B42318'}[state])
     def run_api_test():
-        try:cfg=custom_form_config() if viewed_provider.get()=='custom' else None
-        except (ValueError,OSError) as exc:set_test_state('error','設定錯誤',error(exc));return
+        if not core.api_configured():
+            set_test_state('error','尚未設定 API','請先儲存並啟用可用的 API。');return
         set_test_state('working','測試中…','正在送出日文圖片，等待模型回覆。')
         def show_result(result):
             headline,detail=core.api_test_feedback(result)
             set_test_state('success' if result.get('translation_status')=='translated' else 'error',headline,detail)
         def perform():
-            try:return core.test_api_translation(cfg)
+            try:return core.test_api_translation()
             except ValueError as exc:return {'translation_status':str(exc)}
             except Exception as exc:return {'translation_status':'api_error','error':type(exc).__name__}
         task('測試圖片翻譯',perform,show_result)
@@ -504,7 +521,10 @@ def main():
         label=tk.Label(pane,text=core.API_TEST_SENTENCE if value is None else '',textvariable=value,font=('TkDefaultFont',12),bg=C['paper'],fg=C['ink'],wraplength=285,justify='left',anchor='w')
         label.pack(fill='x',anchor='w')
         pane.bind('<Configure>',lambda event,l=label:l.configure(wraplength=max(100,event.width-16)))
-    ttk.Label(groq_panel,text='Groq API Key',style='Sub.TLabel').pack(anchor='w')
+    groq_head=ttk.Frame(groq_panel);groq_head.pack(fill='x')
+    ttk.Label(groq_head,text='Groq API Key',style='Sub.TLabel').pack(side='left')
+    groq_use_button=btn(groq_head,'啟用 Groq',use_groq,style='Primary.TButton')
+    groq_use_button.pack(side='right')
     key_intro=ttk.Label(groq_panel,text='用量是上次呼叫 Groq 回傳的數字。\n可先取得 Groq Key（每個帳號有免費額度）。可用多個帳號申請多個 api Key，每個 Key 會自動輪流使用，避免達到分鐘限額',style='Muted.TLabel',wraplength=600,justify='left')
     key_intro.pack(anchor='w',pady=(5,9))
     keys.bind('<Configure>',lambda event:key_intro.configure(wraplength=max(200,event.width-44)))
@@ -535,7 +555,9 @@ def main():
     def copy_key(value):
         root.clipboard_clear();root.clipboard_append(value);status.set('已複製完整 Key，請勿公開分享。')
     def remove_key(value):
-        if messagebox.askyesno('刪除 Key','確定移除此組 Key？',parent=root):
+        last=len(core.key_rows())==1
+        warning='確定移除最後一組 Groq Key？Groq 將無法翻譯，直到重新新增 Key；自訂 API 不受影響。' if last else '確定移除此組 Key？'
+        if messagebox.askyesno('刪除 Key',warning,parent=root):
             task('移除 Key',lambda:core.delete_key_value(value),lambda _:refresh_keys())
     def refresh_keys():
         for b in key_buttons:
@@ -543,6 +565,7 @@ def main():
         key_buttons.clear();key_labels.clear()
         for child in key_cards.winfo_children():child.destroy()
         rows=core.key_rows(reveal=True)
+        refresh_provider_status()
         key_count.set(f'已儲存 {len(rows)} 組金鑰')
         for i,value,requests,tokens,_,_ in rows:
             card=tk.Frame(key_cards,bg=C['bg'],highlightthickness=1,highlightbackground=C['line'],padx=12,pady=10)
@@ -720,15 +743,25 @@ def main():
             extra_text.delete('1.0','end');extra_text.insert('1.0','{"enable_thinking": false, "temperature": 0.3}');root.update_idletasks();root.update()
             assert extra_text.winfo_ismapped() and custom_save_button.winfo_ismapped() and psv_effort_toggle.winfo_ismapped()
             assert api_test_button.winfo_ismapped() and api_test_label.winfo_ismapped()
+            assert test_card.winfo_rooty()>=custom_panel.winfo_rooty()+custom_panel.winfo_height()
             psv_effort_choice.set(True)
             assert custom_save_button.winfo_rooty()+custom_save_button.winfo_height()<=root.winfo_rooty()+root.winfo_height()
             save_custom()
             assert core.active_provider()=='custom'
             assert core.custom_profile()['extra_parameters']=={'enable_thinking':False,'temperature':0.3}
             assert core.custom_profile()['psv_reasoning_effort'] is True
-            use_groq()
-            assert core.active_provider()=='groq' and len(core.key_rows())==8
-            print('Custom API settings and switching preserve Groq keys',flush=True)
+            groq_tab_button.invoke();root.update_idletasks();root.update()
+            assert groq_panel.winfo_ismapped() and groq_use_button.winfo_ismapped()
+            assert test_card.winfo_rooty()>=groq_panel.winfo_rooty()+groq_panel.winfo_height()
+            assert core.active_provider()=='custom'
+            for i in range(8):core.delete_key_value('gsk_'+str(i)*110)
+            refresh_keys()
+            assert not core.key_rows() and core.active_provider()=='custom' and core.api_configured()
+            core.add_key('gsk_'+'x'*40);refresh_keys()
+            assert core.active_provider()=='custom'
+            groq_use_button.invoke()
+            assert core.active_provider()=='groq' and len(core.key_rows())==1
+            print('Provider browsing does not activate Groq; deleting all keys and explicit switching work',flush=True)
             close()
         root.after(250,check_prompt_layout)
     root.mainloop()
@@ -745,6 +778,28 @@ def self_test():
         try:core.remote_host()
         except ValueError as exc:assert '逾時' in str(exc)
         else:raise AssertionError('Expected readable Tailscale timeout')
+    import psutil
+    occupied={'TCP':{'10000':{'TCPForward':'127.0.0.1:12345'},'8443':{'TCPForward':'127.0.0.1:9999'}},'AllowFunnel':{'example.ts.net:10000':True}}
+    remaining={'TCP':{'8443':{'TCPForward':'127.0.0.1:9999'}}}
+    with patch.object(core,'ts_json',return_value=occupied),patch.object(core.subprocess,'run') as command:
+        conflict=core.check_funnel_conflict(10000)
+        assert conflict['public'] and not conflict['scope']
+        command.assert_not_called()
+    with patch.object(core,'ts_json',side_effect=[occupied,remaining]),patch.object(core,'tailscale_cli',return_value='tailscale-test'),patch.object(core.subprocess,'run',return_value=subprocess.CompletedProcess([],0)) as command:
+        assert core.check_funnel_conflict(10000,conflict) is None
+        assert command.call_args.args[0]==['tailscale-test','funnel','--bg','--yes','--tcp=10000','off']
+    foreground={'Foreground':{'test-session':occupied}}
+    owner={'pid':12345,'created':123.0}
+    with patch.object(core,'ts_json',return_value=foreground),patch.object(core,'foreground_owner',return_value=owner),patch.object(psutil,'Process') as process:
+        pending=core.check_funnel_conflict(10000)
+        assert pending['owner']==owner
+        assert core.check_funnel_conflict(10000,conflict)==pending
+        process.assert_not_called()
+    with patch.object(core,'ts_json',side_effect=[foreground,remaining]),patch.object(core,'foreground_owner',return_value=owner),patch.object(psutil,'Process') as process:
+        process.return_value.create_time.return_value=123.0
+        assert core.check_funnel_conflict(10000,pending) is None
+        process.return_value.terminate.assert_called_once()
+        process.return_value.kill.assert_not_called()
     core.initialize()
     core.add_key('gsk_'+'x'*40)
     assert core.key_rows()[0][1]=='xxxx'
@@ -785,15 +840,14 @@ def self_test():
         import server,base64,io
         from PIL import Image
         before=core.custom_profile()
-        test_cfg=core.custom_api_config('https://example.invalid/v1','another-model','test-key',{'temperature':0.4},True)
         class TestResponse:
             def raise_for_status(self):pass
             def json(self):return {'choices':[{'finish_reason':'stop','message':{'content':'明天也在這裡見面吧。'}}]}
         with patch.object(server.requests,'post',return_value=TestResponse()) as post:
-            result=core.test_api_translation(test_cfg)
+            result=core.test_api_translation()
             assert result['translation']=='明天也在這裡見面吧。'
             body=post.call_args.kwargs['json']
-            assert body['model']=='another-model' and body['temperature']==0.4 and body['reasoning_effort']=='low'
+            assert body['model']=='vision-test' and body['temperature']==0.3 and body['reasoning_effort']=='low'
             data=body['messages'][1]['content'][1]['image_url']['url']
             with Image.open(io.BytesIO(base64.b64decode(data.split(',',1)[1]))) as im:
                 assert im.size==(1280,224) and im.convert('L').getextrema()[0]<200
@@ -812,6 +866,20 @@ def self_test():
         core.select_groq()
         assert requests.get(status_url,timeout=5).json()['provider']=='groq'
         assert core.read('translation.json')==original and core.custom_profile()['api_key']=='custom-test'
+        core.delete_key(0)
+        assert not core.key_rows() and not core.api_configured()
+        assert not requests.get(status_url,timeout=5).json()['translation_configured']
+        assert core.read('translation.json')['api_key']==''
+        core.save_custom_api('https://example.invalid/v1','vision-test','custom-test')
+        assert core.api_configured()
+        try:core.select_groq()
+        except ValueError:pass
+        else:raise AssertionError('Groq activated without a key')
+        assert core.active_provider()=='custom'
+        core.add_key('gsk_'+'x'*40)
+        assert core.active_provider()=='custom'
+        core.select_groq()
+        assert core.api_configured() and core.read('translation.json')==original
         for path in ('/','/docs','/redoc','/openapi.json','/api/prompt'):
             assert requests.get(f'http://127.0.0.1:{core.API_PORT}{path}',timeout=5).status_code==404
         assert core.prompt_store.load(core.PRIVATE)==core.prompt_store.DEFAULT_PROMPT

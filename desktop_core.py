@@ -141,17 +141,14 @@ def api_test_feedback(result):
         else:hint={'incomplete_response':'輸出未完成，請檢查 token 上限或推理設定。','invalid_image_response':'模型回傳格式不符合純文字翻譯。','empty':'模型未辨識到測試圖片的文字。','ReadTimeout':'API 回應逾時，請確認模型與網路。','ConnectionError':'無法連接 API，請確認網路及 Base URL。'}.get(code,'請檢查 API 設定及服務商文件。')
     return (f"測試失敗 · {'HTTP '+str(http)+' · ' if http else ''}{code}",hint)
 
-def test_api_translation(custom=None,effort='low'):
-    """Test the selected provider using a synthetic screenshot, without saving settings."""
+def test_api_translation(effort='low'):
+    """Test the active saved provider using the same settings as game translation."""
     from PIL import Image,ImageDraw,ImageFont
     from subtitle_bitmap import FONT
     import server
-    if custom is None:
-        cfg=read('translation.json',{}) or {}
-        if not admin.key_list(cfg):raise ValueError('請先新增 Groq API Key。')
-        cfg={**cfg,'provider':'groq','timeout_seconds':45}
-    else:
-        cfg={**custom,'provider':'custom','timeout_seconds':45}
+    cfg=server.settings()
+    if not api_configured() or not all(cfg.get(k) for k in ('base_url','model','api_key')):
+        raise ValueError('請先完成目前使用的 API 設定。')
     if sys.platform=='darwin':
         candidates=['/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc',FONT]
     elif os.name=='nt':
@@ -169,6 +166,7 @@ def test_api_translation(custom=None,effort='low'):
     return {**regions[0],'elapsed':time.monotonic()-started}
 
 def select_groq():
+    if not key_rows():raise ValueError('請先新增 Groq API Key，再啟用 Groq。')
     profile=custom_profile()
     if profile:save('custom-api.json',{**profile,'active':False})
 
@@ -196,9 +194,9 @@ def delete_key(index):
     with admin.locked():
         cfg=read('translation.json',{})
         keys=admin.key_list(cfg)
-        if len(keys)<2 or not 0<=index<len(keys):raise ValueError('至少需保留一組有效 Key。')
+        if not 0<=index<len(keys):raise ValueError('金鑰已變更，請重新整理。')
         removed=keys.pop(index)
-        if cfg.get('api_key')==removed:cfg['api_key']=keys[0]
+        if cfg.get('api_key')==removed or not keys:cfg['api_key']=keys[0] if keys else ''
         cfg['api_keys']=keys
         save('translation.json',cfg)
 
@@ -207,9 +205,9 @@ def delete_key_value(value):
     with admin.locked():
         cfg=read('translation.json',{})
         keys=admin.key_list(cfg)
-        if len(keys)<2 or value not in keys:raise ValueError('金鑰已變更，或至少需保留一組有效 Key。')
+        if value not in keys:raise ValueError('金鑰已變更，請重新整理。')
         keys.remove(value)
-        if cfg.get('api_key')==value:cfg['api_key']=keys[0]
+        if cfg.get('api_key')==value or not keys:cfg['api_key']=keys[0] if keys else ''
         cfg['api_keys']=keys
         save('translation.json',cfg)
 
@@ -342,6 +340,71 @@ def port_in_use(config,port):
     if str(port) in (config.get('TCP') or {}):return True
     return any(port_in_use(c,port) for c in (config.get('Foreground') or {}).values())
 
+def funnel_conflict(config,port):
+    """Describe only the conflicting TCP listener, not other Serve mappings."""
+    entries=[]
+    def visit(node,scope):
+        item=(node.get('TCP') or {}).get(str(port))
+        if item is not None:
+            public=any(k.endswith(':'+str(port)) and v for k,v in (node.get('AllowFunnel') or {}).items())
+            entries.append({'port':port,'scope':scope,'mapping':item,'public':public})
+        for session,child in (node.get('Foreground') or {}).items():visit(child,scope+[session])
+    visit(config,[])
+    if not entries:return None
+    if len(entries)!=1:raise ValueError('此 Port 有多個衝突通道，請先在 Tailscale 手動處理。')
+    return entries[0]
+
+def foreground_owner(conflict):
+    """Match an exact Tailscale CLI executable, command, port and TCP target."""
+    import psutil
+    cli=os.path.normcase(os.path.realpath(tailscale_cli()))
+    port=str(conflict['port'])
+    target=conflict['mapping'].get('TCPForward')
+    if not target or conflict['mapping'].get('TerminateTLS'):return None
+    command='funnel' if conflict['public'] else 'serve'
+    matches=[]
+    for proc in psutil.process_iter(['exe','cmdline','create_time']):
+        try:
+            exe=proc.info.get('exe');args=proc.info.get('cmdline') or []
+            if not exe or os.path.normcase(os.path.realpath(exe))!=cli or len(args)<4 or args[1]!=command:continue
+            if args[2:] not in ([f'--tcp={port}',f'tcp://{target}'],['--tcp',port,f'tcp://{target}']):continue
+            matches.append({'pid':proc.pid,'created':proc.info['create_time']})
+        except (psutil.NoSuchProcess,psutil.AccessDenied):continue
+    return matches[0] if len(matches)==1 else None
+
+def check_funnel_conflict(port,approved=None):
+    conflict=funnel_conflict(ts_json('serve','status','--json'),port)
+    if conflict is None:return None
+    mapping=conflict['mapping']
+    if not mapping.get('TCPForward') or mapping.get('TerminateTLS'):
+        raise ValueError('此 Port 被其他類型的 Tailscale 通道佔用，請手動關閉該通道，程式不會修改它。')
+    if conflict['scope']:
+        conflict['owner']=foreground_owner(conflict)
+        if not conflict['owner']:raise ValueError('找到前景通道，但無法唯一辨識其程序；請手動關閉，程式不會強制停止。')
+    if approved!=conflict:return conflict
+    if conflict['scope']:
+        import psutil
+        owner=conflict['owner']
+        try:
+            proc=psutil.Process(owner['pid'])
+            if proc.create_time()!=owner['created'] or foreground_owner(conflict)!=owner:
+                raise ValueError('佔用程序已變更，請重新啟用並確認。')
+            proc.terminate()
+            proc.wait(timeout=8)
+        except psutil.NoSuchProcess:pass
+        except (psutil.AccessDenied,psutil.TimeoutExpired) as exc:raise ValueError('無法正常停止佔用通道，請手動關閉；不會強制終止。') from exc
+    else:
+        command='funnel' if conflict['public'] else 'serve'
+        result=subprocess.run([tailscale_cli(),command,'--bg','--yes',f'--tcp={port}','off'],capture_output=True,text=True,stdin=subprocess.DEVNULL,timeout=20,**tailscale_options())
+        if result.returncode:raise ValueError('無法關閉該 Port 的通道，請手動處理。')
+    for _ in range(20):
+        current=funnel_conflict(ts_json('serve','status','--json'),port)
+        if current is None:return None
+        if current!= {k:v for k,v in conflict.items() if k!='owner'}:
+            raise ValueError('Port 出現新的通道，請重新確認。')
+        time.sleep(.2)
+    raise ValueError('原通道尚未釋放，請手動關閉。')
+
 def funnel_approval_url():
     log=DATA/'logs'/'funnel.log'
     if not log.exists():raise ValueError('請先按「啟用遠端通道」。')
@@ -393,13 +456,14 @@ class Services:
             raise ValueError('服務啟動逾時。')
         except Exception:
             self.stop();raise
-    def enable_funnel(self):
+    def enable_funnel(self,approved=None):
         cfg=read('native-remote.json')
         if not self.running() or not cfg or cfg['mode']!='remote':raise ValueError('請先儲存遠端設定並啟動服務。')
         if self.funnel and self.funnel.poll() is None:return
         port=int(cfg['endpoint_port'])
         if cfg['endpoint']!=remote_host():raise ValueError('Tailscale 網域已變更，請重新儲存設定。')
-        if port_in_use(ts_json('serve','status','--json'),port):raise ValueError('此 Port 已被其他 Serve/Funnel 使用，不會覆寫。')
+        conflict=check_funnel_conflict(port,approved)
+        if conflict:return conflict
         # Foreground tunnel lifetime is tied to this child, never reset other mappings.
         with (DATA/'logs'/'funnel.log').open('w',encoding='utf-8') as log:
             self.funnel=subprocess.Popen([tailscale_cli(),'funnel',f'--tcp={port}',TARGET],stdout=log,stderr=log,stdin=subprocess.DEVNULL,**tailscale_options())
@@ -475,13 +539,14 @@ class BackgroundServices:
             args=[tailscale_cli(),'funnel','--bg','--yes',f'--tcp={port}',TARGET if enable else 'off']
             r=subprocess.run(args,stdout=log,stderr=log,stdin=subprocess.DEVNULL,timeout=20,**tailscale_options())
         if r.returncode:raise ValueError('遠端通道操作失敗，請查看 funnel.log。')
-    def enable_funnel(self):
+    def enable_funnel(self,approved=None):
         cfg=self.config()
         if not self.running() or cfg['mode']!='remote':raise ValueError('請先儲存遠端設定並啟動服務。')
         if cfg['endpoint']!=remote_host():raise ValueError('Tailscale 網域已變更，請重新儲存設定。')
         if self._mapping(cfg):return
         p=cfg['endpoint_port']
-        if port_in_use(ts_json('serve','status','--json'),p):raise ValueError('此 Port 已被其他 Serve/Funnel 使用，不會覆寫。')
+        conflict=check_funnel_conflict(p,approved)
+        if conflict:return conflict
         self._funnel_command(p,True)
         if not self._mapping(cfg):raise ValueError('遠端通道尚未啟用，請查看日誌。')
     def stop_funnel(self):
