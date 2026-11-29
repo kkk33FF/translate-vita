@@ -20,7 +20,8 @@ def region_text(region):
     status=region.get('translation_status')
     error=region.get('error','')
     http=region.get('http_status')
-    if http==429 or error=='shared_rate_limit_cooldown':return '［Groq 額度限制，請稍後再試］'
+    if error in ('all_keys_rate_limit_cooldown','shared_rate_limit_cooldown'):return '［所有 Groq Key 暫時受限，請稍後再試］'
+    if http==429:return '［Groq 額度限制，下次將選擇可用 Key］'
     if http in (401,403):return '［API Key 或模型權限錯誤］'
     if error=='incomplete_response':return '［翻譯輸出未完成，請縮小區域］'
     if status=='not_configured':return '［尚未設定翻譯 API］'

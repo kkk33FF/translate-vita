@@ -26,7 +26,7 @@ def worker():
     # Windowed Windows executables have no Python stdout/stderr.
     for name in ('stdout','stderr'):
         if getattr(sys,name) is None:
-            setattr(sys,name,(core.DATA/'logs'/('worker-'+('api' if '--worker-api' in sys.argv else 'gateway')+'.log')).open('a',encoding='utf-8',buffering=1))
+            setattr(sys,name,core.BoundedLogStream(core.DATA/'logs'/('worker-'+('api' if '--worker-api' in sys.argv else 'gateway')+'.log')))
     if '--worker-api' in sys.argv:
         import server
         import uvicorn
@@ -51,7 +51,7 @@ def main():
     services=core.BackgroundServices() if MANAGED else core.Services()
     root=tk.Tk()
     if '--ui-smoke-test' in sys.argv:root.withdraw()
-    root.title('Vita Translate Desktop · 0.9.7 Alpha.1')
+    root.title('Vita Translate Desktop · 0.9.7 Alpha.2')
     root.geometry('1080x750')
     root.minsize(960,690)
     C={'bg':'#f4f6fa','paper':'#ffffff','ink':'#182436','muted':'#61718a','line':'#dce3ee','nav':'#162337','navtext':'#b9c7db','navactive':'#304664','accent':'#4169df','hover':'#3256c5','soft':'#e8edfc','green':'#167c62'}
@@ -88,7 +88,7 @@ def main():
     status=tk.StringVar(value='正式服務設定已連結；關閉 App 不會停止翻譯' if MANAGED else '請先完成 API 與連線設定')
     footer=tk.Frame(frame,bg=C['bg']);footer.pack(side='bottom',fill='x',pady=(12,0))
     tk.Label(footer,textvariable=status,font=('TkDefaultFont',11),bg=C['bg'],fg=C['muted'],wraplength=770,justify='left').pack(side='left')
-    tk.Label(footer,text='v0.9.7 Alpha.1',font=('TkDefaultFont',10),bg=C['bg'],fg=C['muted']).pack(side='right')
+    tk.Label(footer,text='v0.9.7 Alpha.2',font=('TkDefaultFont',10),bg=C['bg'],fg=C['muted']).pack(side='right')
     pages=tk.Frame(frame,bg=C['line'],padx=1,pady=1);pages.pack(fill='both',expand=True)
     pages.grid_rowconfigure(0,weight=1);pages.grid_columnconfigure(0,weight=1)
     home,net,keys,install,prompt_tab,help_tab=[ttk.Frame(pages,padding=22) for _ in range(6)]

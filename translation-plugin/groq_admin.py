@@ -23,6 +23,8 @@ LOCK=PRIVATE/'groq-routing.lock'
 KEY_RE=re.compile(r'gsk_[A-Za-z0-9]{20,120}\Z')
 UNKNOWN=0xffffffff
 MAX_KEYS=8
+MAX_EVENTS=10000
+RATE_HISTORY=100
 
 @contextmanager
 def locked():
@@ -44,6 +46,17 @@ def read_json(path,default):
 class RoutingLimit(Exception):
     pass
 
+def key_cooldowns(state,ids,now):
+    cooldowns={k:v for k,v in state.get('key_blocked_until',{}).items()
+               if k in ids and isinstance(v,(int,float)) and v>now}
+    # Older releases stored a single cooldown for the last routed request.
+    legacy=state.pop('blocked_until',0)
+    last=state.get('last')
+    if last in ids and isinstance(legacy,(int,float)) and legacy>now:
+        cooldowns[last]=max(cooldowns.get(last,0),legacy)
+    state['key_blocked_until']=cooldowns
+    return cooldowns
+
 def reserve(input_estimate,output_cap):
     """Allocate in fixed order; respect upstream cooldown without local quota estimates."""
     with locked():
@@ -53,13 +66,18 @@ def reserve(input_estimate,output_cap):
         if not keys:raise ValueError('no keys configured')
         now=time.time()
         state=read_json(ROUTING,{})
-        events=[e for e in state.get('events',[]) if e['at']>now-86400]
-        if state.get('blocked_until',0)>now:
-            raise RoutingLimit('shared_rate_limit_cooldown')
+        events=[e for e in state.get('events',[]) if e['at']>now-86400][-(MAX_EVENTS-1):]
+        state['events']=events
         estimate=int(input_estimate)+int(output_cap)
         ids=[identity(k) for k in keys]
+        cooldowns=key_cooldowns(state,ids,now)
         last=state.get('last')
-        index=(ids.index(last)+1)%len(keys) if last in ids else 0
+        start=(ids.index(last)+1)%len(keys) if last in ids else 0
+        index=next((i for i in ((start+n)%len(keys) for n in range(len(keys)))
+                    if ids[i] not in cooldowns),None)
+        if index is None:
+            atomic_json(ROUTING,state)
+            raise RoutingLimit('all_keys_rate_limit_cooldown')
         seq=int(state.get('seq',0))+1
         key=keys[index]
         events.append({'at':now,'seq':seq,'id':ids[index],'tokens':estimate,'output':output_cap})
@@ -73,7 +91,11 @@ def finish(seq,response):
         if response.status_code==429:
             retry=number(response.headers.get('retry-after'))
             wait=60 if retry==UNKNOWN else max(1,retry)
-            state['blocked_until']=max(state.get('blocked_until',0),time.time()+wait)
+            event=next((e for e in state.get('events',[]) if e['seq']==seq),None)
+            if event:
+                cooldowns=state.setdefault('key_blocked_until',{})
+                key_id=event['id']
+                cooldowns[key_id]=max(cooldowns.get(key_id,0),time.time()+wait)
         try:
             usage=response.json().get('usage',{})
             total=number(usage.get('total_tokens'))
@@ -105,6 +127,28 @@ def number(value):
         return n if 0<=n<UNKNOWN else UNKNOWN
     except (ValueError,TypeError):return UNKNOWN
 
+def rate_limit_reason(response):
+    """Extract quota diagnostics only; never store arbitrary upstream text or credentials."""
+    try:
+        detail=response.json().get('error',{})
+        if not isinstance(detail,dict):detail={}
+        message=detail.get('message','')
+        if not isinstance(message,str):message=''
+    except (ValueError,TypeError,AttributeError):
+        message='';detail={}
+    reason='unknown'
+    for name,pattern in [('TPD',r'\bTPD\b|tokens? per day'),('TPM',r'\bTPM\b|tokens? per minute'),
+                         ('RPD',r'\bRPD\b|requests? per day'),('RPM',r'\bRPM\b|requests? per minute')]:
+        if re.search(pattern,message,re.I):reason=name;break
+    result={'reason':reason,'code':detail.get('code') if detail.get('code') in ('rate_limit_exceeded','rate_limit_error','insufficient_quota') else 'unknown'}
+    for field in ('limit','used','requested'):
+        match=re.search(r'\b'+field+r'\s*[:=]?\s*([0-9][0-9,]*)',message,re.I)
+        if match:result['quota_'+field]=number(match.group(1).replace(',',''))
+    for kind in ('requests','tokens'):
+        value=response.headers.get('x-ratelimit-reset-'+kind,'')
+        if isinstance(value,str) and re.fullmatch(r'[0-9hmsd.]{1,32}',value):result['reset_'+kind]=value
+    return result
+
 def record(key,response):
     # Never persist the secret or response body. Best effort quota telemetry.
     try:
@@ -118,6 +162,16 @@ def record(key,response):
         with locked():
             atomic_json(USAGE,observed)
             atomic_json(USAGE.with_name('groq-usage-'+identity(key)+'.json'),observed)
+            if response.status_code==429:
+                history_path=USAGE.with_name('groq-rate-limits.json')
+                history=read_json(history_path,[])
+                history=[e for e in history if e.get('at',0)>time.time()-7*86400]
+                history.append({**observed,**rate_limit_reason(response)})
+                atomic_json(history_path,history[-RATE_HISTORY:])
+            active={identity(k) for k in key_list(read_json(CONFIG,{}))}
+            for p in USAGE.parent.glob('groq-usage-*.json'):
+                if re.fullmatch(r'groq-usage-[0-9a-f]{64}\.json',p.name) and p.stem.removeprefix('groq-usage-') not in active:
+                    p.unlink(missing_ok=True)
     except OSError:pass
 
 def status():

@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from urllib.parse import urlsplit
@@ -42,6 +43,42 @@ PORT=int(os.environ.get('VITATRANSLATE_GATEWAY_PORT','18767'))
 API_PORT=int(os.environ.get('VITATRANSLATE_API_PORT','18765'))
 TARGET='tcp://127.0.0.1:18767'
 ALLOWED_PORTS=(10000,8443,443)
+LOG_MAX_BYTES=1024*1024
+_LOG_LOCK=threading.Lock()
+
+def append_log(path,data):
+    """Keep a bounded recent tail, including while services run continuously."""
+    with _LOG_LOCK:
+        with path.open('a+b') as f:
+            f.seek(0,os.SEEK_END)
+            if f.tell()+len(data)>LOG_MAX_BYTES:
+                keep=max(0,LOG_MAX_BYTES//2-len(data))
+                f.seek(max(0,f.tell()-keep))
+                tail=f.read(keep)
+                f.seek(0);f.truncate();f.write(tail)
+            f.write(data[-LOG_MAX_BYTES:])
+
+class BoundedLogStream:
+    encoding='utf-8'
+    def __init__(self,path):self.path=path
+    def write(self,value):
+        append_log(self.path,value.encode('utf-8',errors='replace'));return len(value)
+    def flush(self):pass
+    def isatty(self):return False
+
+def logged_process(cmd,path,**kwargs):
+    process=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,**kwargs)
+    def drain():
+        with process.stdout as pipe:
+            while True:
+                chunk=pipe.read1(8192)
+                if not chunk:break
+                try:append_log(path,chunk)
+                except OSError:pass # Keep draining even if disk writes fail.
+    thread=threading.Thread(target=drain,daemon=True)
+    thread.start()
+    process.log_thread=thread
+    return process
 
 def initialize():
     for p in (DATA,PRIVATE,DATA/'captures',DATA/'logs'):
@@ -442,8 +479,7 @@ class Services:
         ImageFont.truetype(FONT,24)
         for arg in ('--worker-api','--worker-gateway'):
             cmd=[sys.executable,arg] if getattr(sys,'frozen',False) else [sys.executable,str(SOURCE/'desktop.py'),arg]
-            with (DATA/'logs'/('api.log' if arg=='--worker-api' else 'gateway.log')).open('w',encoding='utf-8') as log:
-                self.children.append(subprocess.Popen(cmd,stdout=log,stderr=log,stdin=subprocess.DEVNULL,**process_options()))
+            self.children.append(logged_process(cmd,DATA/'logs'/('api.log' if arg=='--worker-api' else 'gateway.log'),**process_options()))
         try:
             import requests
             for _ in range(50):
@@ -465,8 +501,7 @@ class Services:
         conflict=check_funnel_conflict(port,approved)
         if conflict:return conflict
         # Foreground tunnel lifetime is tied to this child, never reset other mappings.
-        with (DATA/'logs'/'funnel.log').open('w',encoding='utf-8') as log:
-            self.funnel=subprocess.Popen([tailscale_cli(),'funnel',f'--tcp={port}',TARGET],stdout=log,stderr=log,stdin=subprocess.DEVNULL,**tailscale_options())
+        self.funnel=logged_process([tailscale_cli(),'funnel',f'--tcp={port}',TARGET],DATA/'logs'/'funnel.log',**tailscale_options())
         time.sleep(1)
         if self.funnel.poll() is not None:raise ValueError('Funnel 啟用未完成，請查看 funnel.log 並完成官方授權。')
     def stop_funnel(self):
@@ -535,9 +570,11 @@ class BackgroundServices:
         p=cfg['endpoint_port'];s=ts_json('serve','status','--json')
         return (s.get('TCP') or {}).get(str(p),{}).get('TCPForward')==f'127.0.0.1:{PORT}' and bool((s.get('AllowFunnel') or {}).get(f"{cfg['endpoint']}:{p}"))
     def _funnel_command(self,port,enable):
-        with (DATA/'logs'/'funnel.log').open('a',encoding='utf-8') as log:
-            args=[tailscale_cli(),'funnel','--bg','--yes',f'--tcp={port}',TARGET if enable else 'off']
-            r=subprocess.run(args,stdout=log,stderr=log,stdin=subprocess.DEVNULL,timeout=20,**tailscale_options())
+        args=[tailscale_cli(),'funnel','--bg','--yes',f'--tcp={port}',TARGET if enable else 'off']
+        r=logged_process(args,DATA/'logs'/'funnel.log',**tailscale_options())
+        try:r.wait(20)
+        except subprocess.TimeoutExpired:r.kill();r.wait();raise
+        finally:r.log_thread.join(2)
         if r.returncode:raise ValueError('遠端通道操作失敗，請查看 funnel.log。')
     def enable_funnel(self,approved=None):
         cfg=self.config()

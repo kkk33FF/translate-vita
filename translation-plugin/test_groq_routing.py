@@ -32,12 +32,50 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(admin.reserve(100,768)[0],self.a)
         self.assertEqual(admin.reserve(100,768)[0],self.b)
     def test_cooldown(self):
-        _,seq=admin.reserve(1,1)
         class Response:
             status_code=429
             headers={'retry-after':'60'}
             def json(self):return {}
-        admin.finish(seq,Response())
-        with self.assertRaises(admin.RoutingLimit):admin.reserve(1,1)
+        with patch.object(admin.time,'time',return_value=1000):
+            key,seq=admin.reserve(1,1)
+            self.assertEqual(key,self.a)
+            admin.finish(seq,Response())
+            key,seq=admin.reserve(1,1)
+            self.assertEqual(key,self.b)
+            self.assertEqual(admin.reserve(1,1)[0],self.b)
+            admin.finish(seq,Response())
+            with self.assertRaisesRegex(admin.RoutingLimit,'all_keys_rate_limit_cooldown'):
+                admin.reserve(1,1)
+        with patch.object(admin.time,'time',return_value=1061):
+            self.assertEqual(admin.reserve(1,1)[0],self.a)
+
+    def test_legacy_cooldown_migration(self):
+        admin.atomic_json(admin.ROUTING,{'last':admin.identity(self.a),'blocked_until':1060})
+        with patch.object(admin.time,'time',return_value=1000):
+            self.assertEqual(admin.reserve(1,1)[0],self.b)
+            self.assertEqual(admin.reserve(1,1)[0],self.b)
+        state=admin.read_json(admin.ROUTING,{})
+        self.assertNotIn('blocked_until',state)
+        self.assertEqual(state['key_blocked_until'],{admin.identity(self.a):1060})
+
+    def test_rate_diagnostics_bounded_and_redacted(self):
+        class Response:
+            status_code=429
+            headers={'retry-after':'1002','x-ratelimit-limit-requests':'1000','x-ratelimit-reset-tokens':'7.5s'}
+            def json(self):return {'error':{'code':'rate_limit_exceeded','message':'tokens per day (TPD): Limit 200,000, Used 199999, Requested 1800. secret gsk_private'}}
+        stale=admin.USAGE.with_name('groq-usage-'+'0'*64+'.json')
+        admin.atomic_json(stale,{})
+        with patch.object(admin,'RATE_HISTORY',2):
+            for _ in range(3):admin.record(self.a,Response())
+        path=admin.USAGE.with_name('groq-rate-limits.json')
+        history=admin.read_json(path,[])
+        self.assertEqual(len(history),2)
+        self.assertEqual(history[-1]['reason'],'TPD')
+        self.assertEqual(history[-1]['quota_limit'],200000)
+        self.assertEqual(history[-1]['quota_used'],199999)
+        self.assertEqual(history[-1]['quota_requested'],1800)
+        self.assertEqual(history[-1]['limit'],1000)
+        self.assertNotIn('gsk_private',path.read_text())
+        self.assertFalse(stale.exists())
 
 if __name__=='__main__':unittest.main()
