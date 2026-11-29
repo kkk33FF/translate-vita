@@ -4,6 +4,7 @@
 
 
 [下載](https://github.com/losyoply/translate-vita/releases) 
+
 > PSV 截圖/顯示字幕，電腦接收圖片、呼叫 AI 並回傳翻譯結果。因此遊玩時電腦必須保持開機不休眠且不關閉應用。
 
 macOS： 在終端機（Terminal）執行 caffeinate -ims，可防止電腦休眠。
@@ -24,19 +25,20 @@ Windows： 在終端機（Terminal）執行 powercfg /change standby-timeout-ac 
 
 ## 3. 設定 API Key
 
-在電腦端「API 金鑰」選擇 Groq 或自訂 API。
+**才知道groq鎖國區...可用自訂api**
 
-- **Groq**：沿用原有的 Key 管理與自動輪替，已儲存的 Key 不需重新輸入。
-- **自訂 API**：若無法使用 Groq，可填入其他支援圖片輸入的 OpenAI-compatible API 的 Base URL（例如 `https://example.com/v1`）、完整 Model ID 與 API Key，再按「儲存並使用自訂 API」。請勿將 `/chat/completions` 加在 Base URL 末尾。
+- **Groq**：groq每個帳號有免費額度，可以多搞幾個帳號的api新增。會自動輪流使用儲存的api，避免達到分鐘和每日限額
+- **自訂 API**：若無法使用 Groq，可填入其他支援圖片輸入的 OpenAI-compatible API 的 Base URL（例如 `https://example.com/v1`）、完整 Model ID 與 API Key，再按「儲存並使用自訂 API」。
 
 自訂 API 的金鑰與 Groq 分開儲存，可隨時切換回 Groq。自訂 API 不提供 Groq 額度統計及多 Key 輪替，模型與費用以你選擇的服務為準。截圖會傳送至所選的服務。
 
-可勾選「使用 PSV 推理等級」：僅此欄位會隨 PSV 的 none/low/medium/high 變化，並覆蓋 JSON 內同名欄位，其餘參數維持原值。預設不勾選，避免不支援此參數的模型報錯。Groq 仍使用原本的 PSV 推理等級。
+自訂 API可勾「使用 PSV 推理等級」：reasoning_effort 參數會隨 PSV插件上設置的 none/low/medium/high 變化，並覆蓋 JSON 內同名欄位，其餘參數維持原值。預設不勾選，避免不支援此參數的模型報錯。
+
 ![截圖_2026-11-28_中午12.02.50](docs/screenshots/readme/01-api.jpg)
 
 
 ## 4. 設定連線（二選一）
-這邊有改的話psv安裝的vdk也要更新！沒改就不用。
+**連線方式或是ip有改變的話，psv安裝的vdk也要更新！**
 
 ### A. 同一 Wi-Fi
 
@@ -94,6 +96,7 @@ Windows： 在終端機（Terminal）執行 powercfg /change standby-timeout-ac 
 ## 7. 之後使用
 
 **不需重新安裝 VPK。**
+若連線主機的網域ip等...未改變，不需重新下載vpk。
 
 
 電腦可以熄屏，App 可以最小化，不能讓電腦休眠。
