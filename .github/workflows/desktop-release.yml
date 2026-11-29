@@ -68,4 +68,4 @@ jobs:
         run: |
           cd release-output
           sha256sum *.zip > SHA256SUMS.txt
-          gh release create "${GITHUB_REF_NAME}" *.zip SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate Desktop ${GITHUB_REF_NAME}" --notes "穩定性更新｜Windows x64 / Mac Apple Silicon。PSV 的譯按鈕、齒輪、設定面板與字幕一律實色；移除半透明背景混色及透明度調整，舊設定自動以實色載入。此版本已由開發者完成 M4 與 Windows 的 PSV 真機測試，仍為 Alpha 測試版。下載對應平台 ZIP、解壓縮並開啟 App，產生專屬 VPK 後在 PSV 安裝，開啟管理器套用設定，再進入遊戲。AI 看圖，不需 OCR。"
+          gh release create "${GITHUB_REF_NAME}" *.zip SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate Desktop ${GITHUB_REF_NAME}" --notes "自訂 API 更新｜Windows x64 / Mac Apple Silicon。新增支援圖片輸入的 OpenAI-compatible API，可自訂 Base URL、Model、API Key、JSON 參數及 PSV 推理等級控制；保留 Groq 金鑰輪替，允許移除最後一組 Key。新增圖片翻譯測試、明確的 API 切換按鈕，以及遠端通道佔用時的確認處理。桌面自動化測試已通過；新版 PSV 真機回歸測試尚待完成，仍為 Alpha 測試版。PSV 插件未改動，既有配對設定可保留。下載對應平台 ZIP、解壓縮並開啟 App。"
