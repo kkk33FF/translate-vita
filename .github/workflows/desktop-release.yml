@@ -71,4 +71,4 @@ jobs:
         run: |
           cd release-output
           sha256sum *.zip > SHA256SUMS.txt
-          gh release create "${GITHUB_REF_NAME}" *.zip SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate Desktop ${GITHUB_REF_NAME}" --notes "Groq 限流與日誌穩定性更新｜Windows x64 / Mac Apple Silicon。各 API Key 獨立冷卻，輪換時跳過暫時受限的 Key；若同一組織共用額度，仍遵循 Groq 官方限制。新增安全的 429 診斷紀錄（額度類型、用量、等待時間等可取得的資訊，不保存金鑰或原始回應）；服務日誌每檔上限 1 MiB，限流紀錄最多 100 筆且保留最近 7 天，輪換紀錄最多 10,000 筆且保留最近 24 小時（寫入時清理）。PSV 插件未改動，既有配對及設定可保留，不需重新安裝 VPK。桌面自動化測試已通過；新版真機回歸測試尚待完成，仍為 Alpha 測試版。下載對應平台 ZIP、解壓縮並開啟 App。"
+          gh release create "${GITHUB_REF_NAME}" *.zip SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate Desktop ${GITHUB_REF_NAME}" --notes "PSV 錯誤提示改善｜Windows x64 / Mac Apple Silicon。Groq 限流時顯示 API 編號、每日或每分鐘額度類型及冷卻時間；全部金鑰受限時顯示最早可再次嘗試翻譯的時間。區分模型輸出長度限制與其他未完成回應，提供降低推理等級或縮小翻譯區域等適當提示。保留個別 Key 冷卻與有上限的診斷紀錄；未調整圖片放大機制或 Token 預算。PSV 插件未改動，不需重新安裝 VPK，既有配對及設定可保留。桌面自動化測試已通過，仍為 Alpha 測試版。下載對應平台 ZIP、解壓縮並開啟 App。"

@@ -44,7 +44,9 @@ def read_json(path,default):
     except FileNotFoundError:return default
 
 class RoutingLimit(Exception):
-    pass
+    def __init__(self,message,retry_at=None):
+        super().__init__(message)
+        self.retry_at=retry_at
 
 def key_cooldowns(state,ids,now):
     cooldowns={k:v for k,v in state.get('key_blocked_until',{}).items()
@@ -77,7 +79,7 @@ def reserve(input_estimate,output_cap):
                     if ids[i] not in cooldowns),None)
         if index is None:
             atomic_json(ROUTING,state)
-            raise RoutingLimit('all_keys_rate_limit_cooldown')
+            raise RoutingLimit('all_keys_rate_limit_cooldown',min(cooldowns.values()))
         seq=int(state.get('seq',0))+1
         key=keys[index]
         events.append({'at':now,'seq':seq,'id':ids[index],'tokens':estimate,'output':output_cap})
@@ -88,6 +90,7 @@ def reserve(input_estimate,output_cap):
 def finish(seq,response):
     with locked():
         state=read_json(ROUTING,{})
+        rate_info={}
         if response.status_code==429:
             retry=number(response.headers.get('retry-after'))
             wait=60 if retry==UNKNOWN else max(1,retry)
@@ -96,6 +99,13 @@ def finish(seq,response):
                 cooldowns=state.setdefault('key_blocked_until',{})
                 key_id=event['id']
                 cooldowns[key_id]=max(cooldowns.get(key_id,0),time.time()+wait)
+                ids=[identity(k) for k in key_list(read_json(CONFIG,{}))]
+                now=time.time()
+                rate_info={'rate_reason':rate_limit_reason(response)['reason'],
+                           'retry_at':cooldowns[key_id]}
+                if key_id in ids:rate_info['key_number']=ids.index(key_id)+1
+                if ids and all(cooldowns.get(k,0)>now for k in ids):
+                    rate_info['all_keys_retry_at']=min(cooldowns[k] for k in ids)
         try:
             usage=response.json().get('usage',{})
             total=number(usage.get('total_tokens'))
@@ -108,6 +118,7 @@ def finish(seq,response):
                     e.update(tokens=total,output=output)
                     break
         atomic_json(ROUTING,state)
+        return rate_info
 
 def atomic_json(path,obj):
     fd,name=tempfile.mkstemp(dir=path.parent,prefix='.groq-')

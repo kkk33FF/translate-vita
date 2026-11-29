@@ -39,13 +39,19 @@ class RoutingTests(unittest.TestCase):
         with patch.object(admin.time,'time',return_value=1000):
             key,seq=admin.reserve(1,1)
             self.assertEqual(key,self.a)
-            admin.finish(seq,Response())
+            first=admin.finish(seq,Response())
+            self.assertEqual(first['key_number'],1)
+            self.assertEqual(first['retry_at'],1060)
+            self.assertNotIn('all_keys_retry_at',first)
             key,seq=admin.reserve(1,1)
             self.assertEqual(key,self.b)
             self.assertEqual(admin.reserve(1,1)[0],self.b)
-            admin.finish(seq,Response())
-            with self.assertRaisesRegex(admin.RoutingLimit,'all_keys_rate_limit_cooldown'):
+            second=admin.finish(seq,Response())
+            self.assertEqual(second['key_number'],2)
+            self.assertEqual(second['all_keys_retry_at'],1060)
+            with self.assertRaisesRegex(admin.RoutingLimit,'all_keys_rate_limit_cooldown') as error:
                 admin.reserve(1,1)
+            self.assertEqual(error.exception.retry_at,1060)
         with patch.object(admin.time,'time',return_value=1061):
             self.assertEqual(admin.reserve(1,1)[0],self.a)
 

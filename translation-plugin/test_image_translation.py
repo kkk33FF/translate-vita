@@ -57,6 +57,7 @@ class ImageTranslationTest(unittest.TestCase):
     def test_multimodal_request_and_routing(self):
         cfg={'provider':'groq','base_url':'https://api.groq.com/openai/v1','model':'qwen/qwen3.8-27b','api_key':'dummy','timeout_seconds':45}
         class Response:
+            status_code=200
             def raise_for_status(self):pass
             def json(self):return {'choices':[{'finish_reason':'stop','message':{'content':'你好。'}}]}
         with patch.object(server.groq_admin,'reserve',return_value=('dummy-routed',1)), patch.object(server.groq_admin,'finish'),patch.object(server.groq_admin,'record'),patch.object(server.requests,'post',return_value=Response()) as post:
@@ -65,6 +66,32 @@ class ImageTranslationTest(unittest.TestCase):
             self.assertEqual(post.call_args.kwargs['headers']['Authorization'],'Bearer dummy-routed')
             self.assertEqual(post.call_args.kwargs['json']['messages'][1]['content'][1]['type'],'image_url')
             self.assertFalse(post.call_args.kwargs['allow_redirects'])
+
+    def test_groq_error_metadata(self):
+        cfg={'provider':'groq','base_url':'https://api.groq.com/openai/v1','model':'qwen/qwen3.8-27b','api_key':'dummy','timeout_seconds':45}
+        class Response:
+            status_code=429
+        meta={'key_number':2,'rate_reason':'TPD','retry_at':12345}
+        with patch.object(server.groq_admin,'reserve',return_value=('dummy-routed',1)), patch.object(server.groq_admin,'finish',return_value=meta),patch.object(server.groq_admin,'record'),patch.object(server.requests,'post',return_value=Response()):
+            result=server.upstream(cfg,server.IMAGE_PROMPT,{},'low','data:image/png;base64,dummy')
+            self.assertEqual(result['http_status'],429)
+            self.assertEqual({k:result[k] for k in meta},meta)
+        with patch.object(server.groq_admin,'reserve',side_effect=server.groq_admin.RoutingLimit('all_keys_rate_limit_cooldown',12345)),patch.object(server.requests,'post') as post:
+            result=server.upstream(cfg,server.IMAGE_PROMPT,{},'low','data:image/png;base64,dummy')
+            self.assertEqual(result['retry_at'],12345)
+            post.assert_not_called()
+
+    def test_output_limit_metadata(self):
+        cfg={'provider':'groq','base_url':'https://api.groq.com/openai/v1','model':'qwen/qwen3.8-27b','api_key':'dummy','timeout_seconds':45}
+        class Response:
+            status_code=200
+            def raise_for_status(self):pass
+            def json(self):return {'choices':[{'finish_reason':'length','message':{'content':'partial'}}]}
+        with patch.object(server.groq_admin,'reserve',return_value=('dummy-routed',1)),patch.object(server.groq_admin,'finish'),patch.object(server.groq_admin,'record'),patch.object(server.requests,'post',return_value=Response()):
+            result=server.upstream(cfg,server.IMAGE_PROMPT,{},'low','data:image/png;base64,dummy')
+            self.assertTrue(result['output_limited'])
+            self.assertTrue(result['lower_effort_available'])
+            self.assertIsNone(result['translation'])
 
     def test_custom_vision_does_not_use_groq_routing(self):
         cfg={'provider':'custom','base_url':'https://example.invalid/v1','model':'vision-test','api_key':'custom-test','timeout_seconds':45}

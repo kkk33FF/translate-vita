@@ -121,7 +121,7 @@ def upstream(cfg, prompt, data, effort='low', image_url=None):
             request_key,request_seq=groq_admin.reserve(len((prompt+source).encode('utf-8'))+64+2048,EFFORT_CAP[effort])
             headers['Authorization']='Bearer '+request_key
         except groq_admin.RoutingLimit as e:
-            return {'translation':None,'translation_status':'api_error','error':str(e)}
+            return {'translation':None,'translation_status':'api_error','error':str(e),'retry_at':e.retry_at}
         except (OSError,ValueError):
             return {'translation':None,'translation_status':'api_error','error':'routing_unavailable'}
     else:
@@ -140,12 +140,14 @@ def upstream(cfg, prompt, data, effort='low', image_url=None):
         response = requests.post(cfg['base_url'].rstrip('/') + '/chat/completions', headers=headers,
                                  json=payload, timeout=(3, cfg['timeout_seconds']), allow_redirects=False)
         if is_groq:
-            groq_admin.finish(request_seq,response)
+            rate_info=groq_admin.finish(request_seq,response)
             groq_admin.record(request_key,response)
+            if response.status_code==429:
+                return {'translation':None,'translation_status':'api_error','error':'rate_limit_exceeded','http_status':429,**rate_info}
         response.raise_for_status()
         choice=response.json()['choices'][0]
         if choice.get('finish_reason')!='stop':
-            return {'translation':None,'translation_status':'api_error','error':'incomplete_response'}
+            return {'translation':None,'translation_status':'api_error','error':'incomplete_response','output_limited':choice.get('finish_reason')=='length','lower_effort_available':is_groq and effort!='none'}
         value = choice['message']['content'].strip()
         if not value:
             raise ValueError('Empty translation')

@@ -2,6 +2,8 @@
 from PIL import Image,ImageDraw,ImageFont
 import re
 import os
+import math
+import time
 from pathlib import Path
 
 WIDTH,HEIGHT,MAX_PAGES=864,144,4
@@ -15,15 +17,37 @@ def default_font():
     return '/System/Library/Fonts/STHeiti Medium.ttc'
 FONT=os.environ.get('VITATRANSLATE_FONT',default_font())
 
+def retry_clock(value):
+    if type(value) not in (int,float) or not math.isfinite(value):return None
+    try:return time.strftime('%H:%M:%S',time.localtime(math.ceil(value)))
+    except (ValueError,OverflowError,OSError):return None
+
+def retry_text(value):
+    if retry_clock(value) is None:return None
+    seconds=max(0,math.ceil(value-time.time()))
+    if seconds==0:return '冷卻已結束，可再次嘗試'
+    minutes,seconds=divmod(seconds,60)
+    return '冷卻剩餘：'+(f'{minutes} 分 {seconds:02d} 秒' if minutes else f'{seconds} 秒')
+
 def region_text(region):
     if region.get('translation'):return region['translation']
     status=region.get('translation_status')
     error=region.get('error','')
     http=region.get('http_status')
-    if error in ('all_keys_rate_limit_cooldown','shared_rate_limit_cooldown'):return '［所有 Groq Key 暫時受限，請稍後再試］'
-    if http==429:return '［Groq 額度限制，下次將選擇可用 Key］'
+    if error in ('all_keys_rate_limit_cooldown','shared_rate_limit_cooldown') or region.get('all_keys_retry_at') is not None:
+        clock=retry_clock(region.get('all_keys_retry_at',region.get('retry_at')))
+        return '所有 API 暫時受限\n'+(f'最快可於 {clock} 再次翻譯' if clock else '請稍後再試')
+    if http==429:
+        key=region.get('key_number')
+        if type(key) is not int or not 1<=key<=8:return 'API 額度限制，請稍後再試'
+        reason={'TPD':'每日 Token 額度不足','TPM':'每分鐘 Token 額度不足','RPD':'每日請求次數不足','RPM':'每分鐘請求次數不足'}.get(region.get('rate_reason'),'暫時受到額度限制')
+        wait=retry_text(region.get('retry_at'))
+        return '\n'.join([f'API {key} {reason}',*([wait] if wait else []),'下次翻譯將自動選擇可用 API'])
     if http in (401,403):return '［API Key 或模型權限錯誤］'
-    if error=='incomplete_response':return '［翻譯輸出未完成，請縮小區域］'
+    if error=='incomplete_response':
+        if region.get('output_limited'):
+            return 'AI 輸出未完成（長度限制）\n'+('請降低推理等級或縮小翻譯區域' if region.get('lower_effort_available') else '請縮小翻譯區域')
+        return 'AI 輸出未完成\n請重新嘗試翻譯'
     if status=='not_configured':return '［尚未設定翻譯 API］'
     if status=='api_error':
         if isinstance(http,int):return f'［API 翻譯失敗 HTTP {http}］'
