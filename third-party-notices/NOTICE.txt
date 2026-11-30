@@ -3,8 +3,9 @@ Third-party attribution
 VitaSDK: https://github.com/vitasdk (individual component licenses apply).
 taiHEN: https://github.com/yifanlu/taiHEN (MIT; see taiHEN.txt).
 BearSSL 0.6: https://bearssl.org/ (MIT; see BearSSL.txt).
-Rubi for Vita: https://github.com/bee-san/Rubi_for_vita (research reference; EUPL-1.2; provenance review pending).
-Python dependencies: see their upstream licenses.
-System fonts are provided by the installed operating system.
+Rubi for Vita: https://github.com/bee-san/Rubi_for_vita — bee-san and contributors. In-game capture design reference and related unresolved-import guard in translation-plugin/native-capture/main.c (import_ready, READY). Relevant upstream source: https://github.com/bee-san/Rubi_for_vita/blob/8486c97b0fa7e47ea74f4e160e8bb459b0c7d5de/include/vjo_import.h (2026-10-10), distributed at that revision under GPL-3.0; full GPLv3 text in ../LICENSE. The local guard differs in form and naming; exact reference revision remains unverified. Preserve applicable upstream terms and notices; see ../docs/LICENSE-AUDIT.md.
+Python dependencies: their upstream license and notice requirements remain applicable. Complete binary bundle inventory remains pending; do not assume all required notices are present.
+System fonts: runtime subtitles use fonts installed on the host. PSV UI assets include rendered bitmap labels; redistribution rights for the build-time font assets remain under review. No font files are intentionally bundled by this project.
 Groq is an external API service.
-No project-wide redistribution license is asserted here.
+Tailscale is an external network service/client; it is not bundled by this project.
+Original Vita Translate software source: GPL-3.0-only; see ../LICENSE and ../COPYING-NOTICE.md. Third-party material remains subject to its applicable original terms.
