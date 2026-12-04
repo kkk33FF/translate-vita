@@ -67,3 +67,13 @@
 2. 以現有的 Rubi 實作規劃最小 Hook-only 診斷版；限制單一遊戲與版本、驗證 Hook 安裝/卸載、完整台詞及去重；不接入 OCR、資料庫或網路，不自動 patch 未驗證位置。安裝前備份配置，避免與現有插件疊加。
 3. 取得首選遊戲實際 JSON/SQLite 文件樣本，記錄 schema 與來源授權；測試文件格式後再定索引設計。
 4. 上述通過才新增離線查詢及本機字幕模組；每項附 host 測試及集中實機驗收紀錄。
+
+### 第二輪實作：Hook 相容性預檢（2026-12-04）
+
+- 找到 M3 原有 VitaSDK Docker 映像 `041d18c85aa5`（既有本機 image，SDK `/usr/local/vitasdk`、taiHEN headers 與 stubs 已確認），未安裝新 SDK；容器編譯時禁用網路。
+- 確認 Rubi `game_ocr/hooks.c` 的原生 Hook 與 `hooks_observer.S`、`hook_place`、`hook_stream`、`hook_luna`、`hook_re`、`hook_text`、`hook_sc3`、SFO、BearSSL 的依賴；原始 `vjo_hooks_start` 在安裝遊戲專用 site 後還會安裝通用 CALL 字串複製 Hook，因此不直接搬整個啟動路徑。先驗證 site，再設計 site-only 適配；無須載入 OCR 或其 kernel/Shell broker。
+- 新增 `translation-plugin/offline-hook-probe/`：`probe_plan.h`、`probe.c`、`exports.yml`、`build.sh`、`test_probe_plan.c`。這是**只讀預檢**，不是可擷取台詞的正式 Hook。僅允許 PCSG01157 的 01.00/01.01；從實際 PARAM.SFO 及 eboot 模組檢查版本、NID、segment 0、候選位址、ISA 與 Rubi `vjo_place_check` 的拒絕原因；未知版本、模糊候選及失敗均拒絕。不安裝 Hook、不寫遊戲記憶體、不啟動執行緒、不使用網路或 OCR，結束後不常駐。輸出僅為 `ux0:data/vitatranslate-offline-probe.log` 的單次診斷；遊戲對 ux0:data 的寫入權限尚未驗證，不能用缺少日誌判定成功。
+- 重用方式：本地隔離 checkout Rubi pin `c780e8027553e4afc1ec78f5fe33a7e1ac35b9b1`，只編譯其 `core/hook_luna.c`、`hook_place.c`、`hook_re.c`、`hook_text.c`、`sfo.c` 與 `shell/libc_shim.c` 及其 headers/table，未將上游內容加入本 repo；原始碼來源及 LICENSE（EUPL-1.2，GPL-3.0 Luna 衍生內容）仍由上游保留。這是私有本機調研 build，正式散布前需完成逐檔授權與聲明。`build.sh` 固定上游 commit。調研 checkout 在 `/tmp/vita-offline-upstream.gTLPhH/rubi`，若被系統清理則重新取得固定版本，不追蹤浮動 HEAD。
+- Mac host `test_probe_plan` 通過（11 個 assert，版本／Title ID／位址／不安全內容的拒絕）。Rubi 原有 `hook_place` 15/15 通過（Mac）。`hook_stream` 首次 Mac 編譯因 Darwin 無 `pthread_barrier_t` 與 feature macro 衝突而失敗；改用原有 VitaSDK Docker Linux host GCC，`hook_stream` 10/10、`hook_stream_seams` 15/15 通過。合計 40 個上游測試 case 通過，另有本項目的 probe-plan 測試通過。未執行完整 Rubi 引擎測試、未驗證實際台詞。
+- 交叉編譯及 `vita-elf-create`、`vita-make-fself` 成功：`build/offline-probe/vitatranslate_offline_probe.suprx` 約 30 KiB；ELF text=9936、data=1820、BSS=8192，共 19948 bytes（不是實機 RAM 量測）。SHA-256 `264e96be0e9989697e516b9dfca10148ade8ca378b10c1cf96b3b836db16f594`。未安裝、未修改 PSV taiHEN 設定，未修改正式版。建置輸出不提交 Git。
+- 下一道關卡：使用現有合法遊戲及設備連線做一次只讀診斷，先確認 SFO/模組資料與候選位址安全檢查是否成功，再選擇是否使用同一遊戲的 site-only Rubi Hook；若失敗不自行盲試位址，改用已有實機記錄的候選遊戲。這次不需要重開 PSV。實機安裝與測試仍未完成，不能宣稱 Hook 已可用。
