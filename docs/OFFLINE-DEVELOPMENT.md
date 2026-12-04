@@ -1,0 +1,69 @@
+# Vita Translate — 離線預翻譯開發紀錄
+
+建立日期：2026-12-04（M3）  
+分支：`feature/offline-translation`  
+基準：`b88fa31fc9064dd85c67f36c418d7f74a9407b4e`（main）
+
+本文件是本項目的持續開發紀錄。每次工作後更新實際完成項目、決策、來源版本與授權、測試結果、未解問題及下一步。未驗證的假設不得標為完成。
+
+## 已確認需求（三輪訪談）
+
+- 開發隔離於獨立 Git 分支，最終整合 Vita Translate 單一 VPK；保留原有即時 AI／電腦連線模式，不修改正式版或 README。
+- 離線模式的匯入、索引、文字擷取、查詢、字幕渲染及遊玩全部在 PSV 本機完成，不依賴電腦、網路、API。開發工具可在電腦運行。
+- 第一版先完成 Text Hook，實機穩定後發布 Hook 測試版，再開發 OCR；兩種擷取模式手動切換，Hook 模式不得載入 OCR。PSP/Adrenaline 延後。
+- 第一候選遊戲：《遙かなる時空の中で Ultimate》；無現成可用 Hook 時改用已支援遊戲，不先耗費時間逆向適配。
+- 記憶卡上的 JSON / SQLite 經 PSV 管理 App 選擇匯入；保留原始文件、本機建立磁碟索引。首次手動綁定遊戲 Title ID，記住選擇；每款可存多份並切換。
+- 精確匹配優先、保守模糊匹配備援；歧義或無譯文時提示，不自動呼叫 AI。無 Hook 時提示不支援，不自動切換 OCR。
+- 沿用可拖曳縮放字幕框及懸浮按鈕；自動（新台詞）、手動、暫停；字幕保留到下一句；按文件原樣顯示繁簡中文，不轉換，不儲存翻譯歷史。
+- 低記憶體／性能不足時安全停用翻譯並提示；不強制超頻，不持續掃描整個記憶體或全表；限制快取、佇列和單次工作量。集中實機測試，減少重開機。
+
+## 上游調研及授權登記
+
+| 對象 | 擬重用／參考 | 狀態 |
+|---|---|---|
+| https://github.com/bee-san/Rubi_for_vita | 原生 Hook、遊戲資料、生命週期、記憶體防護 | 待確認具體版本、授權及實機 |
+| https://github.com/HIllya51/LunaTranslator | 預翻譯格式、文字過濾、Hook 資料及匹配 | 待查原始碼、版本及依賴授權 |
+| https://www.flamecho.top/p/trans?plat=PSV | 真實預翻譯樣本 | 待取得；不隨程式散布作者的翻譯 |
+| https://github.com/bee-san/vita-vn-ocr | 後續本機 OCR | 延後，待審查 |
+| https://github.com/vitasdk / SQLite / FreeType | 原生工具鏈、索引及字型 | 待確認本機環境與授權 |
+
+任何直接重用的程式碼需登記精確 commit、來源檔案、授權、必要聲明及修改內容；不得把上游宣稱的支援數量當作本機實測結果。
+
+## 里程碑與驗收
+
+- [ ] 上游審查、版本與授權確認；建立隔離分支及回退方式。
+- [ ] 獨立 Hook 實機驗證（已有 Hook 的遊戲；確認完整台詞、去重、生命週期）。
+- [ ] 真實 JSON/SQLite 格式分析，涵蓋異常、歧義、編碼及重複台詞。
+- [ ] 本機磁碟索引與有界查詢；原文精確匹配、保守模糊匹配，歧義拒絕。
+- [ ] 本機 CJK 字幕渲染，沿用已穩定的顯示防護。
+- [ ] M1：不開電腦、不開 Wi-Fi，遊戲內完整 Hook → 查詢 → 字幕。
+- [ ] 管理 App 本機匯入、綁定、切換、移除及錯誤處理。
+- [ ] M2：Hook 測試版（回歸、性能、休眠、長時間、安裝回退）。
+- [ ] M3：OCR 獨立驗證後整合；手動模式切換；完整發布。
+
+初步目標（非已測數據）：500 句擷取；已收錄無歧義的精確匹配 100%；模糊匹配精確率目標 99% 並報告覆蓋率；查詢 p95 50 ms、完整字幕延遲 p95 200 ms；FPS 影響目標 <5%；連續 2 小時、20 次休眠喚醒；低記憶體時安全退出。按實測修訂資源預算，不把系統總 RAM 當插件可用 RAM。
+
+## 2026-12-04 開發日誌
+
+- 已確認 Apple M3，正式 checkout `/Users/kurenai/Documents/translate-vita` 位於 `main`，基準 `b88fa31`，開始時工作樹乾淨。
+- 已在獨立 worktree 建立 `feature/offline-translation`，正式 checkout 不切分支。尚未推送或安裝任何插件。
+- 初步定位：`translation-plugin/native-capture/main.c`（原有顯示與觸控 Hook、worker、Title ID）、`translation-plugin/manager/manager.c`（PSV 管理 App）、`translation-plugin/native-capture/subtitle_bitmap.py`（既有字幕資料）。待進一步閱讀具體整合點。
+- 當前 shell 未設定 VITASDK，且 PATH 未找到 arm-vita-eabi-gcc；需查現有建置腳本及既有 SDK，避免重複安裝。
+- 尚無新增功能實測，也未取得實際預翻譯樣本。下一步：核對 Rubi/LunaTranslator 上游實際 Hook 資料及現有插件介面，制定最小驗證方案。
+
+### 首輪原始碼調研（同日）
+
+- Rubi `main` 已透過本機 Git 查核為 `c780e8027553e4afc1ec78f5fe33a7e1ac35b9b1`；`v0.10.6` tag ref `bcfbad4d2c607658f8c0b4d3e297d107516581e1`。LunaTranslator HEAD `780697865d3a7fe6f9f3ba8265f303b58092c92a`（僅查到遠端 ref）。Rubi 內部 Hook 資料採 LunaTranslator `51884b6c88cba8c42e98ce3e43c4f408017082a1`，v12.1.2.12；以上是調研 pin，不代表已選定最終依賴版本。參考 [Rubi 固定版本](https://github.com/bee-san/Rubi_for_vita/tree/c780e8027553e4afc1ec78f5fe33a7e1ac35b9b1) 的 `docs/native-hooks.md`、`docs/hook-titles.md`、`game_ocr/hooks.h`、`core/hook_luna.h`、`core/hook_luna_table.inc`、`third_party/LunaTranslator/README.md`。
+- 更正先前調研：《遙かなる時空の中で Ultimate》PCSG01157 確實在 Rubi 該版本的資料表中，有 2 筆已移植 CP932 FULL_STRING / NewLineCharFilterA 記錄（未指定版本及 1.01）；來源表第 1056、1057 行。此遊戲仍需實機驗證，不能視為相容性已通過。
+- 上游文件列出 206 個不同 Vita Title ID 有遊戲專用條目；不等於實機支援 206 款。CLANNAD（PCSG00415）的 CALL 字串複製來源有上游實機紀錄，但其暫存器 Hook 未實機證實。若首選遊戲失敗，CLANNAD 是候選對照（需合法持有遊戲、預翻譯樣本），不能把 CALL 機制的測試等同資料表地址 Hook 的驗證。
+- `game_ocr/hooks.h` 提供 `vjo_hooks_start/stop/counts`、snapshot 與文字解碼路徑。Hook 回呼只做有界資料複製，解碼、過濾移到 worker；上游原有 OCR 選流耦合不能直接照搬。下一步核對 `game_ocr/hooks.c`、`core/hook_stream.*`、`core/hook_select.*` 及 host tests 的依賴圖，挑選可獨立使用的部分。
+- 實際讀取 Rubi 該版本 LICENSE 為 EUPL-1.2，其相容授權附錄列 GPL v2/v3；Luna vendored README 說明 GPL-3.0，部分文字與實際 Rubi LICENSE 不一致。Vita Translate 為 GPL-3.0。直接重用可能可行，但需逐檔核對授權、相容條款及第三方聲明，尚未完成審查，未複製上游程式碼至本項目。
+- 現有 `main.c` 的 `thread_main`、`sync_layout`、`manual_translate`、`poll_result` 依賴網路；`init_title`、現有 display/touch hook、render_guard 可作整合候選。離線分支必須在網路初始化及請求前明確選路，採本機持久化設定；字幕 reflow 也不能觸發遠端 poll。注意既有 capture build 使用 `-nostdlib`，不可假設 SQLite 或 FreeType 能直接連結；先測量依賴與記憶體後再決定放置位置。
+- 基準回歸：使用原 checkout 的既有 `.desktop-venv/bin/python` 在隔離 worktree 執行 `test-mac.sh` 對應的三組 unittest（native-capture 13、translation-plugin 14、scripts 3），合計 **30/30 通過**，exit 0。尚未編譯 Vita binary，也未接觸 PSV 插件或 taiHEN 設定。原 checkout `main...origin/main` 仍乾淨。
+
+### 下次實作順序（待執行）
+
+1. 找回現有 VitaSDK／建置環境，不先安裝新 SDK；完成 Hook 依賴和逐檔授權審查。
+2. 以現有的 Rubi 實作規劃最小 Hook-only 診斷版；限制單一遊戲與版本、驗證 Hook 安裝/卸載、完整台詞及去重；不接入 OCR、資料庫或網路，不自動 patch 未驗證位置。安裝前備份配置，避免與現有插件疊加。
+3. 取得首選遊戲實際 JSON/SQLite 文件樣本，記錄 schema 與來源授權；測試文件格式後再定索引設計。
+4. 上述通過才新增離線查詢及本機字幕模組；每項附 host 測試及集中實機驗收紀錄。
