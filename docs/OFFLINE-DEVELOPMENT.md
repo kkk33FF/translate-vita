@@ -8,6 +8,13 @@
 
 ## 已確認需求（三輪訪談）
 
+### 2026-12-06：UI-2 本機匯入整合（待實機）
+
+- 獨立 App `offline-manager/` 新增 `import_job.c/.h`、背景匯入執行緒、遊戲/檔案確認視窗、已處理筆數、忙碌指示、取消、儲存驗證、成功/錯誤提示。匯入前選 Title ID 與來源檔，JSON flat object 與 Luna `rengong` SQLite 接上既有 C 核心；普通 SQLite 自訂欄位映射仍未接 UI。匯入不啟用遊戲、不改 taiHEN。取消在 row 邊界處理，提交階段不允許取消；不顯示未量測的百分比。96 KiB worker stack，不在 UI thread 建索引。
+- App 自有目錄 `ux0:data/VitaTranslateOffline/{import,index}`；每份索引以遊戲 Title ID 及唯一 token 保存至 `index/<title>/p<token>/index.sqlite`；`vto_pack` 記來源名稱及匯入筆數，原始檔保留。獨立新 staging 目錄 `.pending-<token>`，提交、重開、筆數檢查後才 rename 發佈，失敗/取消只清本次擁有的 staging。Vita staging 避開曾有相容性問題的 exclusive-open flags，先確認檔案不存在，普通 vto_create 仍保留 O_EXCL。資料集管理 UI/選擇持久化仍待 UI-3。若程式異常終止留下 pending，不當作可用索引。
+- Host ASan/UBSan UI 與 import job 測試通過（綁定、publish/reopen、原檔保留、collision、預先取消、格式錯誤 rollback）；原 DB 100000 rows/2000 exact、Luna adapter、service session 及實機 bytes replay 回歸全 PASS。VitaSDK 使用 `SceSqlite_stub_weak`、worker 按需載入 SCE_SYSMODULE_SQLITE，初始化/最低版本檢查；ABI 已成功連結，但 firmware SQLite runtime、I/O、取消與耗時尚待實機。VPK 72679 B，SHA-256 `cb5e2b67a96fd03cc872fab741a0a29b5ddbf7d0eb61dcdfa5733c8c82003720`，封包驗證通過，Title ID 維持 VTDU00001。
+- 已透過 Agent Bridge 上傳 `ux0:data/VitaTranslate-Offline-Import.vpk`（job 12 hash 一致），建立獨立資料根目錄與 import 子目錄，將使用者本機原始 18,337,792 B 翻譯檔私下複製到 `ux0:data/VitaTranslateOffline/import/Haruka-Ultimate-20261003.sqlite`（job 13，SHA-256 與原檔 `2e0c44a8cee1a0e8d5f75d4aaf5fd12c349bd715751e442a6164fb01f0f8407f` 相同），附 LICENSE 及說明原始 bytes（job 14、15 hash 一致）。不提交翻譯檔，不隨 VPK 發佈。未安裝/啟動新 App，未修改原 Vita Translate 或 v4 Hook。下一個集中實機驗證：使用者安裝 Import VPK，選 PCSG01157、來源檔、確認匯入，預期 64098 rows；成功後經 Bridge 檢查 index，若失敗保留畫面與錯誤碼，不重複盲測。
+
 > 2026-12-06 更新：使用者明確要求新增獨立離線 App，不擴充既有 Vita Translate。下方第一點的原「單一 VPK 整合」與既有管理 App 匯入規劃為歷史需求，現改成離線產品自己的 VPK、Title ID、資料目錄，原 desktop App 完全獨立保留；其他離線功能需求不變。詳見 OFFLINE-UI-PLAN.md。
 
 2026-12-06 獨立 App 實作：將四頁 UI、原生繪製、遊戲與來源檔掃描、草稿狀態、測試及建置移至 `translation-plugin/offline-manager/`。原 `translation-plugin/manager/` 與 `e3e828e` 完全一致（git diff exit 0），移除 preview admin stub 及 desktop/taiHEN 依賴。獨立 App 暫名 Vita Translate Offline、Title ID `VTDU00001`（可更新上一輪預覽，不覆蓋原 `VTTR00001`），獨立資料根目錄 `ux0:data/VitaTranslateOffline/`，原 V4 Hook 不變。Host UI ASan/UBSan、VitaSDK build/link、VPK integrity 通過，ELF text 68780 / data 2496 / BSS 454984 bytes，非 runtime 記憶體量測。VPK 54365 B，SHA-256 `088070d1720ec3a9bfdfaba270431a2ec5d898ce24a6843d99220358e0842db4`，已上傳 `ux0:data/VitaTranslate-Offline.vpk`，裝置 job 10 hash 相符。未安裝、未改 taiHEN 或原 App；實機 UI、匯入、持久化、查詢及字幕整合待驗證。先以獨立 App 繼續 UI-first；不自動建立另一 GitHub repo。
