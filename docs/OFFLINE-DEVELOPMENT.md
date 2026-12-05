@@ -8,6 +8,13 @@
 
 ## 已確認需求（三輪訪談）
 
+### 2026-12-06：UI-3 遊戲中心式管理與資料集選擇
+
+- 依使用者回饋取消四個平行頁籤：首頁為已安裝遊戲，進入遊戲後顯示已匯入翻譯包、新增翻譯包、字幕設定。返回上一層，僅首頁返回退出；保留觸控與按鍵、原有不透明 renderer。現版使用文字清單，不載入遊戲封面。字幕仍為草稿，沒有啟用遊戲 Hook 的提示。
+- catalog 只讀取該 Title ID 下已發佈 p<token>/index.sqlite，檢查 schema、Title ID、來源 metadata，跳過未完成或不合規資料；可選擇已匯入資料集，不需重建。雙槽 selection.a/b 使用 32-byte 帶 checksum/世代的記錄，切換時保留前一有效槽，寫入同步並重讀核對。掃描及選擇不得與匯入 worker 併行，未接遊戲查詢 transport。
+- M3 ASan/UBSan：階層導航/觸控座標、兩份資料集選擇與重開讀取、破損槽回退、錯誤遊戲綁定、空清單、pending/corrupt 過濾、原匯入/取消/保留來源回歸均通過。ARM 使用同一已編譯 SQLite object 連結成功；VPK zip 完整性通過，431856 B，SHA-256 `838bcf88c93d2366b6f717c6b622804de30b4608521e7de0a081a85757d36a61`。Bridge job 11 上傳並驗證 `ux0:data/VitaTranslate-Offline-Library.vpk` hash 一致；原 PCSG01157 索引仍存在，9347072 B。尚未安裝或實機驗證新版 UI/selection。未修改 taiHEN、Hook、原 desktop App。
+- 下次測試覆蓋安裝，進入 PCSG01157 → 已匯入的翻譯包 → 選用既有 64098 筆資料集；退出再進入確認保留選擇。無需再次匯入或重開機。其後才接本機 Hook 查詢與 CJK 字幕。
+
 ### 2026-12-06：本機匯入效能優化（FastImport）
 
 **FastImport 實機通過：** 使用者完成匯入，截圖顯示 64098/64098、05:19、正在儲存及驗證（非最終完整耗時）。隨後 Bridge 確認 `index/PCSG01157/p000000000583ca15/index.sqlite` 正式產生，9347072 B，下載至主機暫存唯讀檢查：integrity_check ok、64098/64098 原文譯文一致、0 ambiguous、vto_meta (1, PCSG01157)、vto_pack 原檔名及列數正確、實機 Hook 已知 key 查詢成功；原始裝置 SQLite SHA-256 `2e0c44a8cee1a0e8d5f75d4aaf5fd12c349bd715751e442a6164fb01f0f8407f` 未變。主機暫存副本已清除。UI-2 核心實機驗證通過；未量到最終含驗證耗時、實機峰值 RAM 或遊戲內查詢延遲。保留正式索引，下一階段 UI-3 資料集管理/持久化與實際查詢，再 UI-4 Hook transport、UI-5 CJK 字幕。暫不追加匯入效能優化，未安裝或修改其他插件。
