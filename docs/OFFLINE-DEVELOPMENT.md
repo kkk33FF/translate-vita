@@ -10,6 +10,8 @@
 
 ### 2026-12-06：專用唯讀橋接 v6（主機驗證、裝置 staging）
 
+- V6a 實機：使用者安裝 loader 並按 START，截圖顯示 `Loaded for this boot: 400200B1`，臨時核心載入成功；未改 taiHEN 設定。確認 v5/v6a hash 後 Bridge jobs 11–14 可逆替換 active trial 為 v6a，原 v5 保存 `.v5-prev.suprx` 並核對 SHA；尚未啟動遊戲驗證 broker OPEN/READ 或字幕。下一步使用者退出 loader、開啟 PCSG01157 並推進對話，檢查診斷畫面。
+
 - V6a 審查：加入 caller thread identity/owner thread 綁定、worker 對已消失的 owner 回收及 DONE 未取回結果的 REAPING/COPYING 互斥，避免正常完成後遊戲退出留下 mailbox；停止失敗後允許再等待 worker 結束。仍未證明硬體上的 syscall 強制退出時序（尤其 PREP/COPYING）、休眠及卸載競態，不宣稱完全安全。核心 ARM 編譯通過、未見 FPU/NEON 指令；核心 module NID 更新，library/function NID 不變，已用新 stub 重新連結 user trial；既有 wchar_t/GNU-stack 警告仍在。
 - 新獨立測試 loader `VTBL00001`，START 由使用者確認後逐 byte 驗證 staged broker 與 VPK 內 payload 相同，再用 taiHEN 手動載入；不修改設定、不自動載入、不操作其他模組。每次開啟 loader 只嘗試一次；載入後不再次開啟重複載入，重開機可解除臨時核心。遊戲需先完全退出，先驗證 loader 畫面結果再替換 v5。VPK zip test PASS。
 - 已上傳且 Bridge jobs 6/7/8 SHA 驗證：`ux0:data/vitatranslate_offline_broker.v6a.skprx` 7408 B `bf62144218af4c71712e3c5a3755a629b256a57c9952e39881f35b7c4a0a0836`；`ux0:data/vitatranslate_offline_trial.v6a-next.suprx` 919234 B `e39b361c111de340bed7e8f3d217d0351a63a592fa8978fe2ccc60035b4a7977`；`ux0:data/VitaTranslate-Broker-Test.vpk` 51628 B `10badc13357304329d01a7ea301676213ef36db7801565b476a3bd80df030ee4`。未載入核心、未替換 v5、未改 taiHEN；需使用者安裝及 START 確認，觀察畫面後繼續。原始 v6 staging 暫留，不使用。
