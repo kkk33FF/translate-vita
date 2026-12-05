@@ -8,6 +8,13 @@
 
 ## 已確認需求（三輪訪談）
 
+### 2026-12-06：本機匯入效能優化（FastImport）
+
+- 實機舊版匯入曾進展至 30904（01:42:48）及 32523（01:43:26），約 42.6 rows/s，25 分鐘僅為推估。使用者中途取消，Bridge 確認 PCSG01157 index 目錄無內容、原 `.pending-00000001b3013421` 不存在（80010002），原始 SQLite 仍 18337792 B；無需手動刪除。
+- 僅嵌入引擎的私有 staging 建立採用 4 MiB cache、WITHOUT ROWID、單 UPSERT（原文同譯文去重、不同譯文永久標記歧義），journal_mode=OFF / synchronous=OFF；未完成索引不可使用，失敗/取消清除。COMMIT 後關閉、明確同步暫存 DB、唯讀重開及 integrity_check、驗證 Title ID 和列數，再 rename 發佈；未證明突然斷電後目錄 rename 持久性。原檔及正式索引不寫入，查詢 cache 仍 64 pages。8 MiB SQLite heap limit 不變。介面顯示 SQLite 來源總列數、百分比、經過時間與完成後讀寫/同步次數及引擎峰值；JSON 未預掃，維持不定進度。
+- M3 同一真實 64098 筆來源、相同 SQLite/VFS、ASan/UBSan benchmark（舊 profile / 1 MiB / 2 MiB / 4 MiB）：elapsed 709/445/359/318 ms；read calls 161416/70696/46998/27721；write calls 66825/53317/33557/14417；sync calls 6/1/1/1；SQLite peak bytes 698440/1489600/2574912/4745536。索引 13844480 B → 9347072 B。2 MiB profile 與原來源逐筆比對 64098/64098，integrity_check ok；4 MiB profile 完成、已知實機 key 查詢成功、原檔 hash 不變。Host import job regression 含 UPSERT 重複/歧義、取消、malformed、collision、publish/reopen 通過；舊 core、Luna、service regression 通過。這些不是 Vita 耗時或整個 App RAM 的實測。
+- VitaSDK build/pack 已產生並 zip 驗證通過；編譯工具回報 session 失效，重查成品存在，未重編。VPK 425924 B，SHA-256 `446eb176ac266007215314d5862123f493f9ea6b3f6eb3070f63804e969202f7`；已上傳 `ux0:data/VitaTranslate-Offline-FastImport.vpk`，Bridge job 7 hash 一致。未安裝、未改 Hook、taiHEN、原 Vita Translate 或 main。下一次實機測試：使用者覆蓋安裝、匯入同一來源，觀察百分比、完整耗時及 I/O 數據；完成後查核 index，若錯誤保留 code。若仍慢，優先依 I/O 數據評估排序批量建索引、減少 seek 或電腦可選預處理。
+
 ### 2026-12-06：UI-2 本機匯入整合（待實機）
 
 **首次實機結果：未通過，停止重試。** 使用者完成安裝並確認匯入。Agent Bridge 截圖（M4 `/tmp/vt-offline-import-current.png`）顯示「匯入失敗，未啟用遊戲翻譯」、Error -21、已處理 0 筆、PCSG01157 正確；對應 import_job.c 的 VOU_JOB_SQLITE，即模組載入、sqlite3_initialize 或最低版本檢查之一，尚未進入來源解析。畫面已實際運行且正常顯示錯誤；不能宣稱原生 SQLite 匯入成功。此錯誤尚無分步原始返回碼。查閱 VitaSDK `psp2/sqlite.h` 與 https://docs.vitasdk.org/group__SceSqliteUser.html ：提供 sceSqliteConfigMallocMethods；參考 VitaSmith/xyzz 的 Vita SQLite 實作及 https://github.com/unveroleone/save-sync/blob/main/c/vita_sqlite_vfs.c ，原 firmware psp2 VFS 預設只讀，故除了初始化尚需驗證可寫 DB 的 VFS 路徑。後續先確立相容的 SQLite backend、逐步返回碼及建立/重開測試，合併到下一次實機版本，避免只修初始化又要求使用者重裝。這一輪只觀察與記錄，未替換 App、未改插件或來源資料。
