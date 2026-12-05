@@ -140,3 +140,9 @@
 - v3 實機截圖 `REFUSED: SIGNATURE MISMATCH`；NID C19A3E88、offset 0005C980、patch module path、前 8-byte patch window 皆不變，第二次 signature `2DE9F04F81B00A9D0C9B49F668770B9E`。獨立 objdump 比對唯一變動指令為 +10 的 `MOVW r7,#0x9f68`（原 `#0xa968`）；與載入 relocation 一致但未獨立證明重定位機制。HITS/SEQ 仍零，未實機掛載文字 Hook。
 - 只放寬此單一 Thumb MOVW 指令的 imm4/i/imm3/imm8 共 16 bits，其餘 112 bits 精確比對（包含完整 8-byte patch window、MOVW opcode/destination、其餘指令）。仍限制已觀測 NID、path、offset、Thumb ISA、placement、同次執行安裝前 16 bytes 全量重讀比對。不取消其他安全檢查。ASan/UBSan 兩個實測 signature、112 個固定 bit 單獨突變全部拒絕、16 個 immediate bit 及全部 65536 個合法 immediate 值接受，其他 status/paint/capture 18/18/setup 13/13 回歸通過。
 - ARM v4 編譯成功（既有 .note.GNU-stack warning），payload 59730 B SHA-256 `42c302d0af319e4c42e758f02144992595501b739b4dd56a45fcfcfdadd4b41d`。Agent Bridge 一開始逾時，後續恢復，v4 成功上傳至 `ux0:data/vitatranslate_offline_trial.v4-next.suprx`，job 1 hash 相符。PCSG01157 trial 條目仍正確，但裝置前景 PID 非零（Shell PID 也與前次不同，原因未查明），依 preflight 中止替換；v3 active payload 未動、未改 config、未啟動 App。待使用者完全退出前景 App 後再驗證及替換。不要求重裝或重開機。
+
+### 實機里程碑：首次原生 Text Hook 文字擷取成功
+
+- 使用者完全退出前景 App，確認 PCSG01157 只啟用 trial；v4 經 job 3–8 雜湊驗證、備份 v3、rename 及 active path 再驗證完成，config 逐 byte 不變。使用者自行重開遊戲、推進劇情。
+- Agent Bridge 實機截圖 `/tmp/vt-hook-trial-v4-current.png`（M4）顯示 `HOOK ACTIVE`、`CALLS 00000005`、`HITS 00000003`、`SEQ 00000003`、`BYTES 0010`、`RC 00000000`，NID C19A3E88、offset 0005C980、第三個 signature `2DE9F04F81B00A9D0C9B4AF2E8670B9E`。證明 MOVW immediate mask 允許第三次 relocation 變體，實機 text site 已安裝並擷取。擷取 16 bytes `82CB82A5814191D282C182C481608149`，Python CP932 解碼為 `ねぇ、待って～！`，roundtrip bytes 相等，與遊戲畫面可見的日文對話相符。非 OCR、非模擬資料、非 PC 端文字擷取；此次 PC 僅遠端查看診斷畫面及解碼核對。遊戲內解碼核心已在 host 測試，但目前實機面板只顯示 raw CP932 hex。
+- 此為單次原生擷取功能成功，尚未驗證所有台詞、角色名、長句、退出、休眠、離線無 WiFi 或長時間穩定性。下一步建議在同一版本觀察下一句原文及序號，再做正常退出對照；保留成功版本，之後進入本機預翻譯索引與字幕渲染。此次僅截圖/讀取/紀錄，未更動 PSV 設定或插件。
