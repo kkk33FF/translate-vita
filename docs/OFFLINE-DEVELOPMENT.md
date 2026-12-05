@@ -10,6 +10,8 @@
 
 ### 2026-12-06：專用唯讀橋接 v6（主機驗證、裝置 staging）
 
+- V6a 實機查詢成功：使用者開啟 PCSG01157 並推進對話，Bridge 截圖 `/tmp/vt-v6a-current.png` 顯示 HOOK ACTIVE、CALLS=3、HITS=2、SEQ=2、hook rc=0、LOOKUP READY rc=0、slot A/B=0、pack `p000000000583ca15`、Q=2、最新 RESULT=1（exact）、BYTES=0x48（72 UTF-8 bytes），譯文十六進位前綴 `E4BDA0E8BF99E5AEB6E4BC99E58092E698AFE8BDBBE69DBE`。已證明本機 Hook→broker→選中 SQLite→精確譯文的實機鏈路，未證明完整兩次查詢皆 exact、中文渲染、Wi-Fi 關閉測試、休眠及退出回收、長期效能或穩定性。下一步 CJK 字幕 renderer；保留現行 v6a，不必重新匯入或重開機。
+
 - V6a 實機：使用者安裝 loader 並按 START，截圖顯示 `Loaded for this boot: 400200B1`，臨時核心載入成功；未改 taiHEN 設定。確認 v5/v6a hash 後 Bridge jobs 11–14 可逆替換 active trial 為 v6a，原 v5 保存 `.v5-prev.suprx` 並核對 SHA；尚未啟動遊戲驗證 broker OPEN/READ 或字幕。下一步使用者退出 loader、開啟 PCSG01157 並推進對話，檢查診斷畫面。
 
 - V6a 審查：加入 caller thread identity/owner thread 綁定、worker 對已消失的 owner 回收及 DONE 未取回結果的 REAPING/COPYING 互斥，避免正常完成後遊戲退出留下 mailbox；停止失敗後允許再等待 worker 結束。仍未證明硬體上的 syscall 強制退出時序（尤其 PREP/COPYING）、休眠及卸載競態，不宣稱完全安全。核心 ARM 編譯通過、未見 FPU/NEON 指令；核心 module NID 更新，library/function NID 不變，已用新 stub 重新連結 user trial；既有 wchar_t/GNU-stack 警告仍在。
