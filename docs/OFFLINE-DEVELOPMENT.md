@@ -10,6 +10,8 @@
 
 ### 2026-12-06：UI-3 選擇確認及 Hook 本機查詢試驗
 
+- 使用者回主畫面，Bridge 截圖確認首頁且遊戲 PID 為 0；ux0:tai/config.txt 是目錄，ur0 設定中 PCSG01157 僅引用現有 trial、無 *ALL。Bridge jobs 6–11 核對 v4/v5 SHA、v4 移至 `.v4-prev.suprx`、v5 移至既有 active path、重新核對兩者 SHA 通過。V5 已部署，未修改設定或其他 App；等待使用者開啟遊戲並推進對話，查看 lookup 診斷，尚未證明實機查詢或字幕。
+
 - 實機 selection.a/b 各 32 B，VTS1、世代 1/2、checksum 均正確，指向既有 `PCSG01157/p000000000583ca15/index.sqlite`，不需重新匯入。已將 record ABI 共用於 manager 與 lookup。
 - `game_lookup` 只讀取目前遊戲已選索引，先檢查選擇紀錄、唯讀開啟及 SQLite header，再配置 1 MiB 專用 SQLite memsys5 heap，保留 2 MiB user memory；使用既有 session/worker 精確查詢。試驗 v5 使用既有 v4 pin 與 framebuffer guard，查詢在 worker，診斷顯示 slot/open rc、pack、query count、結果與 UTF-8 hex，不是正式字幕。拒絕存取時不變更權限、不重試或 fallback。
 - Host ASan/UBSan synthetic regression：選擇、exact/miss、dedup、不同 Title ID 拒絕通過；實機 SQLite heap、retail 檔案讀取、實際 query latency、CJK renderer 未驗證。交叉編譯完成（回報 session 失效，重新查驗產物存在）。SQLite object 使用原 embedded flags 加 MEMSYS5、OMIT_LOCALTIME。V5 suprx 918094 B，SHA-256 `e6522aa970ed3272086cf6d418922a485062388625138911e99e74ddc0195a0d`，已上傳 `ux0:data/vitatranslate_offline_trial.v5-next.suprx` 並核對裝置 hash。原 v4 SHA `42c302d0af319e4c42e758f02144992595501b739b4dd56a45fcfcfdadd4b41d` 不變；裝置 status pid=0、frame 0x0，且 ux0:tai/config.txt 回報為目錄，未確認安全替換條件，故僅 staging，不改 active plugin、taiHEN 或原 Vita Translate。下輪先喚醒並確認遊戲已完全關閉，再可逆替換進行實機 lookup；若遭拒，另評估最小權限本機橋接。
