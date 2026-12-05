@@ -10,6 +10,13 @@
 
 - 使用者完成十題整合訪談，正式採統一遊戲管理及單一完整 VPK；完整決策、行為、開發順序及驗收門檻寫入 `docs/INTEGRATION-REQUIREMENTS.md`，並更新 `AGENTS.md`，原獨立 App 計畫標為歷史。GitHub main `b88fa31...` 經 `git ls-remote` 確認等於本機基準；AI capture/manager/README 未變更。實機成功基準 `41d9725` 保留。現行 PSV 仍運行 V6a，不觸碰裝置或正式版；I1 先建立可驗證的字幕仲裁與雙引擎狀態契約。
 
+## 2026-12-06：I1 共用字幕仲裁與雙引擎狀態（host/ARM）
+
+- 新增 `native-capture/hybrid_state.h/.c`：獨立 AI/Hook request ticket、同來源取消/過期回應拒絕、最新有效完成順序仲裁、共用既有 1bpp panel buffer（不另配置大 bitmap）、失敗/缺詞保留有效字幕、關閉/切包只清除過期 Hook 字幕而不清除 AI、auto/manual/pause/off 與預設模式。Hook 事件不會建立 AI request。序號不回繞，溢位拒絕新工作。clean capture 暫時隱藏 UI 而非刪除字幕；reflow 綁定目前結果及最新 geometry ticket，不得覆蓋另一來源或復活已關閉字幕。
+- 契約：一次 game process 初始化，外部既有 panel lock 序列化狀態/bitmap 讀寫；producer 在鎖外完成 I/O、SQLite、render，送入已驗證長度的 staging bitmap；不在 hook/display callback 等待。Hook capture producer 必須提供單調非零 line identity、有效 pack generation；每來源先驗證自己的原始 response ID。I1 不是完整 Vita worker 實作。
+- `bash translation-plugin/native-capture/test_hybrid.sh`：ASan/UBSan、`-Wall -Wextra -Werror`，狀態測試 PASS，pthread 兩 producer 模擬 AI 等待而 Hook 可完成 2 次，再 AI 完成、下一 Hook 更新 PASS；既有 capture/layout/panel/prefs/render_guard 五組回歸 PASS。ARM VitaSDK object 交叉編譯 PASS（text 1182 B，data/bss 0）；初次 ARM enum signedness 警告已修正。主機測試非實機網路或 SQLite 並行證據；未連結進現有 game plugin 或部署。
+- I1 完成條件達成（獨立契約與主機測試）。I2 接入前必須保留 AI pairing payload/協議、拆分現有 `ui_state` 與 AI clean/busy、把現有 `poll_result` 及本機 CJK 產物接入共用仲裁、獨立 Hook worker、按鈕及本地狀態；實機首輪只用一個整合 user plugin，不疊加 trial display hook。尚未實作 CJK renderer、完整整合插件、管理 App 或實機 UI。PSV 未操作，main/README 未改，不推送。
+
 ## 已確認需求（三輪訪談）
 
 ### 2026-12-06：專用唯讀橋接 v6（主機驗證、裝置 staging）
