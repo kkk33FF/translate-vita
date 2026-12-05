@@ -1,5 +1,7 @@
 # 離線翻譯 UI 優先開發計畫
 
+> 歷史計畫（獨立離線 App 階段）。2026-12-06 完整十題訪談已將最終發佈方向改為統一 Vita Translate；當前需求及後續里程碑以 [INTEGRATION-REQUIREMENTS.md](INTEGRATION-REQUIREMENTS.md) 為準。以下保留作為實驗成果與 UI 重用參考，不再要求永久維持獨立 App。
+
 使用者要求：先建立 UI，再逐步串接真實功能，避免最後整合 UI 才暴露架構問題。2026-12-06 明確改為獨立離線 App，不擴充既有 Vita Translate 管理 App。暫名 Vita Translate Offline，獨立 Title ID `VTDU00001`（沿用上一輪 UI Preview 身分）、獨立 VPK、資料根目錄 `ux0:data/VitaTranslateOffline/`。原 desktop App、原始預翻譯檔及已通過實機的 v4 hook 保留；目前同一開發分支內分離目錄，不假定使用者要求新 GitHub repo。
 
 ## 頁面與共用狀態
