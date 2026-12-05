@@ -8,6 +8,10 @@
 
 ## 已確認需求（三輪訪談）
 
+> 2026-12-06 更新：使用者明確要求新增獨立離線 App，不擴充既有 Vita Translate。下方第一點的原「單一 VPK 整合」與既有管理 App 匯入規劃為歷史需求，現改成離線產品自己的 VPK、Title ID、資料目錄，原 desktop App 完全獨立保留；其他離線功能需求不變。詳見 OFFLINE-UI-PLAN.md。
+
+2026-12-06 獨立 App 實作：將四頁 UI、原生繪製、遊戲與來源檔掃描、草稿狀態、測試及建置移至 `translation-plugin/offline-manager/`。原 `translation-plugin/manager/` 與 `e3e828e` 完全一致（git diff exit 0），移除 preview admin stub 及 desktop/taiHEN 依賴。獨立 App 暫名 Vita Translate Offline、Title ID `VTDU00001`（可更新上一輪預覽，不覆蓋原 `VTTR00001`），獨立資料根目錄 `ux0:data/VitaTranslateOffline/`，原 V4 Hook 不變。Host UI ASan/UBSan、VitaSDK build/link、VPK integrity 通過，ELF text 68780 / data 2496 / BSS 454984 bytes，非 runtime 記憶體量測。VPK 54365 B，SHA-256 `088070d1720ec3a9bfdfaba270431a2ec5d898ce24a6843d99220358e0842db4`，已上傳 `ux0:data/VitaTranslate-Offline.vpk`，裝置 job 10 hash 相符。未安裝、未改 taiHEN 或原 App；實機 UI、匯入、持久化、查詢及字幕整合待驗證。先以獨立 App 繼續 UI-first；不自動建立另一 GitHub repo。
+
 - 開發隔離於獨立 Git 分支，最終整合 Vita Translate 單一 VPK；保留原有即時 AI／電腦連線模式，不修改正式版或 README。
 - 離線模式的匯入、索引、文字擷取、查詢、字幕渲染及遊玩全部在 PSV 本機完成，不依賴電腦、網路、API。開發工具可在電腦運行。
 - 第一版先完成 Text Hook，實機穩定後發布 Hook 測試版，再開發 OCR；兩種擷取模式手動切換，Hook 模式不得載入 OCR。PSP/Adrenaline 延後。
