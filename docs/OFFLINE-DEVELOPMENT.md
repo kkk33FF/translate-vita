@@ -10,6 +10,8 @@
 
 ### 2026-12-06：本機匯入效能優化（FastImport）
 
+**FastImport 實機通過：** 使用者完成匯入，截圖顯示 64098/64098、05:19、正在儲存及驗證（非最終完整耗時）。隨後 Bridge 確認 `index/PCSG01157/p000000000583ca15/index.sqlite` 正式產生，9347072 B，下載至主機暫存唯讀檢查：integrity_check ok、64098/64098 原文譯文一致、0 ambiguous、vto_meta (1, PCSG01157)、vto_pack 原檔名及列數正確、實機 Hook 已知 key 查詢成功；原始裝置 SQLite SHA-256 `2e0c44a8cee1a0e8d5f75d4aaf5fd12c349bd715751e442a6164fb01f0f8407f` 未變。主機暫存副本已清除。UI-2 核心實機驗證通過；未量到最終含驗證耗時、實機峰值 RAM 或遊戲內查詢延遲。保留正式索引，下一階段 UI-3 資料集管理/持久化與實際查詢，再 UI-4 Hook transport、UI-5 CJK 字幕。暫不追加匯入效能優化，未安裝或修改其他插件。
+
 - 實機舊版匯入曾進展至 30904（01:42:48）及 32523（01:43:26），約 42.6 rows/s，25 分鐘僅為推估。使用者中途取消，Bridge 確認 PCSG01157 index 目錄無內容、原 `.pending-00000001b3013421` 不存在（80010002），原始 SQLite 仍 18337792 B；無需手動刪除。
 - 僅嵌入引擎的私有 staging 建立採用 4 MiB cache、WITHOUT ROWID、單 UPSERT（原文同譯文去重、不同譯文永久標記歧義），journal_mode=OFF / synchronous=OFF；未完成索引不可使用，失敗/取消清除。COMMIT 後關閉、明確同步暫存 DB、唯讀重開及 integrity_check、驗證 Title ID 和列數，再 rename 發佈；未證明突然斷電後目錄 rename 持久性。原檔及正式索引不寫入，查詢 cache 仍 64 pages。8 MiB SQLite heap limit 不變。介面顯示 SQLite 來源總列數、百分比、經過時間與完成後讀寫/同步次數及引擎峰值；JSON 未預掃，維持不定進度。
 - M3 同一真實 64098 筆來源、相同 SQLite/VFS、ASan/UBSan benchmark（舊 profile / 1 MiB / 2 MiB / 4 MiB）：elapsed 709/445/359/318 ms；read calls 161416/70696/46998/27721；write calls 66825/53317/33557/14417；sync calls 6/1/1/1；SQLite peak bytes 698440/1489600/2574912/4745536。索引 13844480 B → 9347072 B。2 MiB profile 與原來源逐筆比對 64098/64098，integrity_check ok；4 MiB profile 完成、已知實機 key 查詢成功、原檔 hash 不變。Host import job regression 含 UPSERT 重複/歧義、取消、malformed、collision、publish/reopen 通過；舊 core、Luna、service regression 通過。這些不是 Vita 耗時或整個 App RAM 的實測。
