@@ -91,3 +91,13 @@
 - 使用者已安裝 VTDP00001 並開啟；Agent Bridge 截圖確認正常。遠端 START（CLI 使用小寫 `start`）第一次顯示 `Probe copy failed; no config change.`。Agent Bridge 以正常 data 路徑上傳未變更的 30250 B probe.suprx，裝置 SHA-256 與原 build 相符。第二次 START 顯示 `Backup/staging failed; original config unchanged.`；沒有 vtprobe 備份／staging，也沒有 setup log。原 ur0:tai/config.txt 仍為 819 B，裝置 SHA-256 再驗證與前次完全一致。未啟用 probe、未重開機、未執行遊戲 Hook。
 - 比對現有 Vita Translate manager 與 Tailnet 已實機驗證的寫入方式：兩者使用 `SCE_O_WRONLY|SCE_O_CREAT, 0666`，而本版使用 0600。修正 `setup.c` 為一致模式，保留不存在目的地檢查、完整資料校驗、備份及復原；加入細分 backup/staging 失敗原因及畫面 I/O stage / hex error code，log 模式同步調整。0600 為待驗證的可能原因，不宣稱確診；未繞過 Agent Bridge 系統目錄寫入保護。probe binary 本身未變更，避免覆蓋已驗證 payload。
 - setup-plan 10/10 assertions 重跑通過；VitaSDK 交叉編譯及 VPK 包裝成功。`build/offline-probe/setup-v2/VitaTranslate-Hook-Probe.vpk` 58566 B SHA-256 `7d832d43dd3b232fad49993e48a2e569f39eb8e8877a4dfc9642599307a6ff19`，已上傳到 `ux0:data/VitaTranslate-Hook-Probe-v2.vpk`，確認新目的地原先不存在，裝置 SHA-256 job 3 相符。使用者須退出 v1、以 VitaShell 安裝 v2 並開啟；畫面 `Setup v2 ready` 後再操作。若仍失敗，以具體錯誤碼決定下一步，避免盲目反覆安裝。
+
+### 2026-12-05 實機異常：暫停部署
+
+- v2 設定工具啟用成功，原始 819 B 設定備份逐 byte 驗證，當時只增加 PCSG01157 的 probe 條目。翌日讀取設定仍有 probe 與原翻譯插件，但其他專案也曾修改設定（目前 823 B，與昨晚不同），不能直接回復昨晚整份設定。
+- 使用者進入劇情正常，但 probe log 不存在；尚無證據證明 probe 已正常執行或安全卸載。重新編譯只讀 probe 的日誌修正版本，獨立 v2 檔案傳輸尚未確認，未替換原插件或啟用新版。
+- 使用者回報退出遊戲時黑屏疑似關機，Agent Bridge TCP 3 秒探測逾時。原因未定，可能涉及本 probe 的原生模組載入/卸載、其他插件或系統。禁止繼續啟用、重試、覆蓋或自動重啟。先讓使用者恢復主畫面，僅停用本項目的 probe 條目（保留其他專案設定），核對現況與備份；再以停用 probe 的基準測試與崩潰紀錄進行隔離。未完成隔離前不得宣稱實機安全。
+
+- 停用對照：使用者重開機後經 Setup v2 按 SELECT 停用，讀取現行設定 780 B SHA-256 `36e63ae6120f9cdec9106ec77a6cd4c5aa345f875074f26eac5461b2ce1d2548`；將單一 probe 行插回原 section 可精確重現停用前 823 B 設定的 SHA-256，故確認只移除 probe，既有 Vita Translate 仍在。使用者按相同方式進入劇情並退出，未再發生問題（單次對照，非確診）。之後 Agent Bridge 正常回應。
+- 只讀查看裝置 dump 清單：GPUCRASH 2026-12-04 21:43:09 +0800，另一未完成 eboot.bin dump 2026-12-05 10:05:02 +0800；時間均早於本次回報，不能當成本次故障的證據。未刪除或提取 dump。未確認新版 probe 上傳完成；未啟用、未替換現有 probe。維持停用。
+- 原始碼比較：上游 Rubi 在不支援的流程使用 NO_RESIDENT（其註解稱不會呼叫 module_stop），因此不能直接把此返回值當作崩潰根因。現有 probe 依賴 app0 SFO 和可能被 retail 遊戲拒絕的 ux0:data 診斷輸出；缺少日誌不能證明未啟動。後續先審核模組啟停、弱 import、連結及日誌通道；優先參照 Rubi 已驗證生命週期或現有 Vita Translate worker，分離最小生命週期驗證與 Hook 擷取。不得以改檔案 mode 的 probe v2 直接重試，也不覆蓋其他專案的設定。先做 host/建置及可安全回退的驗證設計，再安排實機測試。
