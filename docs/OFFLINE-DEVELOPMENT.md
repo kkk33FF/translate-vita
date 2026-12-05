@@ -10,6 +10,9 @@
 
 ### 2026-12-06：UI-3 選擇確認及 Hook 本機查詢試驗
 
+- V5 實機遊戲推進後截圖：HOOK ACTIVE、CALLS 7、HITS 4、SEQ 4、BYTES 0x1A、NID C19A3E88、offset 0x5C980、hook rc 0；LOOKUP NO SELECTION、slot A/B 都為 0x80010013（access denied）、Q=0。兩槽此前已獨立驗證有效，故不是未選擇或索引內容錯誤；零次查詢，SQLite 未配置 heap，未證明實機 DB lookup。遊戲仍可推進；未見 crash，但不代表長期穩定。保留索引、選擇及 active v5，不再反覆測試同一路徑。
+- 下一設計決策：Rubi pinned kernel/game_ocr.c 的 game_ocr_model_tick 亦明確指出遊戲 syscall 內直接 I/O 保留不可用的 ux0 namespace，故用持久 worker 讀取。評估 Vita Translate 專屬最小權限唯讀 broker：只服務授權遊戲之當前選用索引，broker 自行解析兩槽及合法 pack ID，不接受任意路徑；限長、偏移、唯讀、PID/會話綁定與結束回收；SQLite 與字幕仍留 user mode，核心不載 SQL 或完整資料庫。不依賴電腦、Agent Bridge 或全域檔案權限插件。先驗證 broker transport，再合併實機查詢與字幕；尚未實作或安裝 broker，也不修改原 taiHEN 配置。
+
 - 使用者回主畫面，Bridge 截圖確認首頁且遊戲 PID 為 0；ux0:tai/config.txt 是目錄，ur0 設定中 PCSG01157 僅引用現有 trial、無 *ALL。Bridge jobs 6–11 核對 v4/v5 SHA、v4 移至 `.v4-prev.suprx`、v5 移至既有 active path、重新核對兩者 SHA 通過。V5 已部署，未修改設定或其他 App；等待使用者開啟遊戲並推進對話，查看 lookup 診斷，尚未證明實機查詢或字幕。
 
 - 實機 selection.a/b 各 32 B，VTS1、世代 1/2、checksum 均正確，指向既有 `PCSG01157/p000000000583ca15/index.sqlite`，不需重新匯入。已將 record ABI 共用於 manager 與 lookup。
