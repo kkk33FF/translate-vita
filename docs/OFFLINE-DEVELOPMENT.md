@@ -103,3 +103,11 @@
 - 原始碼比較：上游 Rubi 在不支援的流程使用 NO_RESIDENT（其註解稱不會呼叫 module_stop），因此不能直接把此返回值當作崩潰根因。現有 probe 依賴 app0 SFO 和可能被 retail 遊戲拒絕的 ux0:data 診斷輸出；缺少日誌不能證明未啟動。後續先審核模組啟停、弱 import、連結及日誌通道；優先參照 Rubi 已驗證生命週期或現有 Vita Translate worker，分離最小生命週期驗證與 Hook 擷取。不得以改檔案 mode 的 probe v2 直接重試，也不覆蓋其他專案的設定。先做 host/建置及可安全回退的驗證設計，再安排實機測試。
 
 - 使用者自行重新啟用原版 probe、推進劇情，並回報此次正常退出。Agent Bridge 於退出後正常回應，Shell PID 仍為 0x00011D1B；設定 823 B SHA-256 `2dcc47da2f69d5bae8f07f652ef2a056378c4fd41702ea7cb085d2d8ffeaa20b` 與先前啟用時一致，原 Vita Translate 條目保留，probe payload SHA-256 `264e96be0e9989697e516b9dfca10148ade8ca378b10c1cf96b3b836db16f594` 為原版。仍無 `vitatranslate-offline-probe.log`，因此只有配置已啟用及遊戲本次正常退出的證據，不能確認 probe 確實執行或位址檢查通過。現有三次觀察（啟用黑屏一次、停用正常一次、再啟用正常一次）不足以定因或宣稱穩定；不再要求重複測試無可觀測性版本。建議再次停用此 probe，保留原功能，改良可觀測性後再驗證。此次僅讀取裝置，未變更任何 PSV 檔案或設定。
+
+### 2026-12-05：離線文字擷取核心（host / ARM build）
+
+- 明確區分上一輪只讀位址 probe（從未安裝實際文字 Hook）與本輪原生擷取核心。此前使用者推進對話沒有被擷取，無日誌，不能宣稱實機取得台詞。
+- 新增 `capture_core.h`、`capture_adapter.c`、`test_capture_core.c`、`build_capture_core.sh`。使用固定 Rubi 上游的 `vjo_luna_capture`、`vjo_stream_offer/read`、`vjo_luna_text`、`vjo_hook_clean`；限定 PCSG01157 01.00/01.01、CP932、FULL_STRING、r4、無額外間接讀取。單一 slot、512-byte scratch、非阻塞 try-lock；回呼只讀取有邊界且含 NUL 的完整原始文字，拒絕截斷，不做 I/O 或查詢；worker 端才解碼、過濾及去重。上游解碼器可能捨棄不合法字元，正式精確匹配前仍應處理該限制。未移植遊戲安裝及 observer 生命週期，未掛實機 Hook。
+- Mac clang `-Wall -Wextra -Werror` host 測試 18 assertions 通過；ASan/UBSan 版本同樣通過且未報錯。使用合成 CP932 測試資料 `こんにちは\n世界。` → `こんにちは世界。`、`ありがとう`，包含無效版號/位址、未終止記憶體、重複行、lock busy、輸出空間不足等。不是遊戲實際台詞；單一 latest-slot 設計可能跳過極快連續事件，尚未實機量測。
+- 固定既有 VitaSDK Docker image、禁網路成功交叉編譯 5 個 ARM object，`build/offline-probe/capture-arm/libvt_offline_capture.a` 約 80 KiB（archive 檔案大小，非遊戲 RAM）；匯出 `vtc_offline_capture_init/hit/poll`。未連結成可安裝插件，未部署或修改 PSV。本次無需使用者再測試。
+- 下一步診斷策略：不再把 ux0:data 日誌當唯一證據。現有正式 Vita Translate `report()` 已註明 retail 遊戲可能拒絕寫入 ux0:data；Rubi 使用原生 observer 與 kernel/Shell 服務。優先設計隔離測試 build，沿用 Vita Translate 已有 framebuffer guard／不透明顯示路徑，顯示初始化階段、版本、位址拒絕原因，後續可顯示擷取行計數及可核對的原文；不在原版之外疊加另一個 framebuffer hook、不依賴雲端、不改正式分支。先確認可觀測的安全位址檢查及精確 signature，再接單一 site observer 與有界卸載；若仍無法安全驗證則轉已驗證遊戲，不盲試。此診斷回傳/畫面路徑尚未實作，需另做審查與實測。
