@@ -10,6 +10,8 @@
 
 ### 2026-12-06：UI-2 本機匯入整合（待實機）
 
+**首次實機結果：未通過，停止重試。** 使用者完成安裝並確認匯入。Agent Bridge 截圖（M4 `/tmp/vt-offline-import-current.png`）顯示「匯入失敗，未啟用遊戲翻譯」、Error -21、已處理 0 筆、PCSG01157 正確；對應 import_job.c 的 VOU_JOB_SQLITE，即模組載入、sqlite3_initialize 或最低版本檢查之一，尚未進入來源解析。畫面已實際運行且正常顯示錯誤；不能宣稱原生 SQLite 匯入成功。此錯誤尚無分步原始返回碼。查閱 VitaSDK `psp2/sqlite.h` 與 https://docs.vitasdk.org/group__SceSqliteUser.html ：提供 sceSqliteConfigMallocMethods；參考 VitaSmith/xyzz 的 Vita SQLite 實作及 https://github.com/unveroleone/save-sync/blob/main/c/vita_sqlite_vfs.c ，原 firmware psp2 VFS 預設只讀，故除了初始化尚需驗證可寫 DB 的 VFS 路徑。後續先確立相容的 SQLite backend、逐步返回碼及建立/重開測試，合併到下一次實機版本，避免只修初始化又要求使用者重裝。這一輪只觀察與記錄，未替換 App、未改插件或來源資料。
+
 - 獨立 App `offline-manager/` 新增 `import_job.c/.h`、背景匯入執行緒、遊戲/檔案確認視窗、已處理筆數、忙碌指示、取消、儲存驗證、成功/錯誤提示。匯入前選 Title ID 與來源檔，JSON flat object 與 Luna `rengong` SQLite 接上既有 C 核心；普通 SQLite 自訂欄位映射仍未接 UI。匯入不啟用遊戲、不改 taiHEN。取消在 row 邊界處理，提交階段不允許取消；不顯示未量測的百分比。96 KiB worker stack，不在 UI thread 建索引。
 - App 自有目錄 `ux0:data/VitaTranslateOffline/{import,index}`；每份索引以遊戲 Title ID 及唯一 token 保存至 `index/<title>/p<token>/index.sqlite`；`vto_pack` 記來源名稱及匯入筆數，原始檔保留。獨立新 staging 目錄 `.pending-<token>`，提交、重開、筆數檢查後才 rename 發佈，失敗/取消只清本次擁有的 staging。Vita staging 避開曾有相容性問題的 exclusive-open flags，先確認檔案不存在，普通 vto_create 仍保留 O_EXCL。資料集管理 UI/選擇持久化仍待 UI-3。若程式異常終止留下 pending，不當作可用索引。
 - Host ASan/UBSan UI 與 import job 測試通過（綁定、publish/reopen、原檔保留、collision、預先取消、格式錯誤 rollback）；原 DB 100000 rows/2000 exact、Luna adapter、service session 及實機 bytes replay 回歸全 PASS。VitaSDK 使用 `SceSqlite_stub_weak`、worker 按需載入 SCE_SYSMODULE_SQLITE，初始化/最低版本檢查；ABI 已成功連結，但 firmware SQLite runtime、I/O、取消與耗時尚待實機。VPK 72679 B，SHA-256 `cb5e2b67a96fd03cc872fab741a0a29b5ddbf7d0eb61dcdfa5733c8c82003720`，封包驗證通過，Title ID 維持 VTDU00001。
