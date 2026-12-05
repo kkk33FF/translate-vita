@@ -17,6 +17,13 @@
 - `bash translation-plugin/native-capture/test_hybrid.sh`：ASan/UBSan、`-Wall -Wextra -Werror`，狀態測試 PASS，pthread 兩 producer 模擬 AI 等待而 Hook 可完成 2 次，再 AI 完成、下一 Hook 更新 PASS；既有 capture/layout/panel/prefs/render_guard 五組回歸 PASS。ARM VitaSDK object 交叉編譯 PASS（text 1182 B，data/bss 0）；初次 ARM enum signedness 警告已修正。主機測試非實機網路或 SQLite 並行證據；未連結進現有 game plugin 或部署。
 - I1 完成條件達成（獨立契約與主機測試）。I2 接入前必須保留 AI pairing payload/協議、拆分現有 `ui_state` 與 AI clean/busy、把現有 `poll_result` 及本機 CJK 產物接入共用仲裁、獨立 Hook worker、按鈕及本地狀態；實機首輪只用一個整合 user plugin，不疊加 trial display hook。尚未實作 CJK renderer、完整整合插件、管理 App 或實機 UI。PSV 未操作，main/README 未改，不推送。
 
+## 2026-12-06：I2a 原 AI 插件接入共用字幕、擷取 owner 拆分（host/ARM）
+
+- `native-capture/main.c` 實際接入 I1 `hybrid_state`：AI busy/error/clean 狀態與共用字幕分離；AI 回覆經 ticket 仲裁才寫入既有 panel，失敗或取消不覆蓋原有效字幕；重排版綁定目前顯示的 AI job/result/reflow ticket，不使用最近發出的 job 覆蓋其他來源。touch hit test 使用 atomic visibility snapshot，panel lock 保護仲裁及 bitmap；維持 touch→panel 鎖序、不持鎖做 I/O。原 display/touch hook、畫面範圍檢查及不透明渲染保留，AI 仍手動。`build.sh` 已連結共用 state。
+- `hybrid_hook.h/.c` 抽出實機 V6a 已使用的 PCSG01157 01.01 安全文字擷取：核對實際 title、module path/NID/offset/指令 pin、範圍及同輪 signature 再安裝；Rubi observer + bounded CP932 capture，worker poll 解碼，無 framebuffer/touch hook、I/O lookup 或網路。停止先關 observation、callback grace、釋放失敗保留 residency；不能宣稱 teardown 完全 race-free。現階段是獨立 ARM object，尚未被 main 呼叫或連入完整插件，不代表整合 Hook 已實機成功。
+- Build：沿原 build-vita.sh 官方 BearSSL 0.6 來源下載，archive SHA256 `6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14`，使用 pinned VitaSDK Docker image `041d18c85aa5` ARM build，原本 Mac label generator。AI candidate `build/integration-i2/psv_translate_capture_i2.suprx` 174398 bytes SHA256 `4115f17bee48a4dc7e7ae733994d67010c80b074c3b2f2cfdabdf39451558fab`（未上傳/部署/更新 desktop assets）；原通用 FSELF 171170 bytes。新舊 pairing marker 各一；使用實際 `plugin_pairing.personalize`、新 VELF 及合成 391-byte pairing 的完整 round-trip PASS，不接觸真實憑證。`hybrid_hook.o` text 1993 B、data 4、bss 9304，pinned Rubi c780e802...。`test_hybrid.sh` 全七組 ASan/UBSan PASS；原 pin test 全 112 固定位變更拒絕、65536 MOVW immediate 變體接受 PASS（首次命令漏 hook_place.c，補齊連結後通過）。
+- 下一步 I2b：建立本機可再散布字型／有界 UTF-8→1bpp panel renderer，接入獨立 Hook worker 與 broker-backed lookup，兩種來源 staging 分離，雙按鈕與同一 renderer；弱 broker import/缺服務仍可 AI-only。現 AI clean capture 保留舊行為（capture 含網路傳輸期間仍隱藏字幕），應將清屏期限縮至 framebuffer copy 並驗證取消與狀態回復，不能把網路等待算成純清屏；設定離線持久化、重排版競態及實機 teardown 仍需後續處理。I2 尚未完成。未操作正在運行的 PSV、未修改 GitHub main、README、release、desktop assets 或原 manager，未 push。
+
 ## 已確認需求（三輪訪談）
 
 ### 2026-12-06：專用唯讀橋接 v6（主機驗證、裝置 staging）
