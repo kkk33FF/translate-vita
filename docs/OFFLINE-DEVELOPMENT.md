@@ -8,6 +8,12 @@
 
 ## 已確認需求（三輪訪談）
 
+### 2026-12-06：專用唯讀橋接 v6（主機驗證、裝置 staging）
+
+- V5 retail 讀取選擇檔 0x80010013；新增固定範圍 broker，第一個試驗限定 PCSG01157。系統 worker 自行讀取選擇雙槽及對應 published index；呼叫者僅提供固定 ABI OPEN/READ/CLOSE，無任意路徑、寫入、原生 FD 或 SQL。PID/title 檢查、單一 owner/ticket、最大 4 KiB 單次讀取、512 MiB DB 上限、範圍驗證、2 秒 syscall 等待上限、失敗清理。實際 SQLite 保留於遊戲 user mode，VFS broker 模式唯讀、固定選中 DB，1 MiB 專用 heap。選擇格式/管理 App 不變，無 PC 或網路運行需求。
+- 主機 ASan/UBSan mock transport + 真 SQLite（合成資料庫及已知 key）：精確/缺詞/去重、範圍拒絕、不同 owner/ticket 拒絕、I/O 失敗、破損雙槽 fallback、handle cleanup PASS；direct lookup、import job regression PASS。Mock 非實機 syscall/PID 驗證，未測核心 worker 生命週期、強制退出競態、裝置 I/O 及效能。ARM soft-float/general-register kernel 連結及 FPU/NEON grep 通過；user link 有既有 wchar_t ABI / GNU-stack 警告，無實機證明。需在安裝前審查 worker 強制退出及卸載競態，確認可逆載入方式，不直接改開機設定。
+- 產物：broker 7038 B SHA-256 `e6d7a0d59b8980bdb3aa137e7190d86434634631b8d4742926e31f953fc7bd66`，trial 919234 B SHA-256 `573ae168ab9113ee27de7519029ab4b87fa1d0468543d771f301e6f5e7ecb8e1`。Bridge 上傳回報 session 10454 失效，重新 stat 及 jobs 4/5 hash 確認兩檔已完整 staging：`ux0:data/vitatranslate_offline_broker.next.skprx`、`ux0:data/vitatranslate_offline_trial.v6-next.suprx`。裝置回報 pid=0、frame 0x0，未確認遊戲關閉及喚醒，未載入 core、未替換 v5、未修改 taiHEN 或其他 App。下一階段先檢查安全載入及生命週期，再實機一次整合測試。
+
 ### 2026-12-06：UI-3 選擇確認及 Hook 本機查詢試驗
 
 - V5 實機遊戲推進後截圖：HOOK ACTIVE、CALLS 7、HITS 4、SEQ 4、BYTES 0x1A、NID C19A3E88、offset 0x5C980、hook rc 0；LOOKUP NO SELECTION、slot A/B 都為 0x80010013（access denied）、Q=0。兩槽此前已獨立驗證有效，故不是未選擇或索引內容錯誤；零次查詢，SQLite 未配置 heap，未證明實機 DB lookup。遊戲仍可推進；未見 crash，但不代表長期穩定。保留索引、選擇及 active v5，不再反覆測試同一路徑。
