@@ -55,6 +55,12 @@
 - 候選通用檔 2024254 B SHA256 `df608606001bb3810eed379a967120e270bd916f8314710886ea39c28f3931da`。用原配對設定私有個人化後已上傳獨立 `ux0:data/vitatranslate_offline_trial.i2diag-next.suprx`，2024254 B SHA256 `b60b3150baf2e098c5421ea86b126765f9dca7779f7a606edda8f84b59478aa1`，裝置端 SHA 驗證成功；當前 active I2c SHA `e60f6e209a4cdfa6cea04c252da061b11e5efb38129cf2919927419f6fb35e19` 未改，V6a 回退保留。等使用者正常退出遊戲後再可逆交換，無需重開機。此輪未測實機新框選流程或定位初始化根因，未改 taiHEN/翻譯包/desktop assets/main/README/release。
 - 使用者確認遊戲關閉後，Agent Bridge status PID 0 再次確認。將舊 I2c active 移至 `ux0:data/vitatranslate_offline_trial.i2-prev.suprx` 並核對原 SHA，再將診斷候選移至原 active path `ux0:data/vitatranslate_offline_trial.suprx`，確認 2024254 B 候選 SHA `b60b3150baf2e098c5421ea86b126765f9dca7779f7a606edda8f84b59478aa1`。V6a 保留；未更改 taiHEN、核心或資料包，未啟動遊戲。等待使用者正常開啟後截圖觀察具體錯誤類別與設定頁 hex detail；新框選功能尚待實機驗證。
 
+## 2026-12-06：核心匯入未解析、Skip 防積壓及強連結對照候選
+
+- 使用者重新開啟遊戲、推進並打開設定。M4 截圖 `/tmp/vt-i2diag-now.png`、`/tmp/vt-i2diag-menu.png`：本機核心未連，hex `FFFFFF94` = VTB_NOT_LINKED (-108)，即 weak import guard 在呼叫前認定 `vtoBrokerCall` 未解析。這不證明 broker 未載入；也可能是弱匯入解析與動態 syscall export 不相容。前次成功 V6a 用相同 library/function NID 強匯入，shell PID 仍為 0x00011D3F，不是核心仍存在的證明。未重複載入核心、不擅自改 taiHEN。設定三個框選按鈕已實機可見，未驗證實際框選切換。截圖有水平撕裂，可能是非同步擷取，不證明 GPU crash 或持續顯示瑕疵，後續觀察。
+- 使用者追加 Skip 情境，寫入需求。現有 Rubi 有界 capture 最新單槽、try-lock、無等待及 query 後再次 poll；新增 `hybrid_skip.h` 90ms quiet gate，僅 auto 等待、手動直查，使用單調時間且時間倒退重置。保留當前已顯示有效字幕，拒絕已觀察到的過期 in-flight 結果。不建立每句佇列、不自動 AI。`test_hybrid_skip.c` 100000 次合成台詞變更（1ms 間距）沒有排隊、停止後最後一筆可查、舊結果拒絕、手動 bypass/clock rollback/pause/AI independence PASS；九組 ASan/UBSan 回歸 PASS。不是實機 100000 句或實際 FPS 證據。後續需實機 Skip 停止恢復、效能及 callback/worker race 驗證。
+- `build_hybrid_trial.sh` 額外開發限定 `HYBRID_STRONG_BROKER_DIAG=1`，使用先前 V6a 相同強 stub，不改 kernel ABI/NIDs；正式預設仍 weak。若 broker 缺席，強匯入可能使整個 plugin 無法載入（包含 AI），僅作可逆單遊戲對照，不得發佈為最終設計。編譯/封裝及合成 pairing round-trip PASS，通用候選 2024370 B SHA256 `4212840b5710dc8a23325d5abf3c30fdbf6648839bb4c15039c76890b62fb717`；個人化後暫存 `ux0:data/vitatranslate_offline_trial.i2strong-next.suprx` 2024370 B SHA256 `bb5ce677bd95904f6450cacd20f4605b400a32b0db392c8755687ac8b24b03b9` 已裝置端核對。當前仍運行 PID 0x08E22869 診斷版（active SHA b60b3150...），未替換。等待使用者正常退出，核對並可逆交換後正常啟動。若雙按鈕不出現，先回退弱診斷版再設計安全確認核心存活/載入流程，禁止盲目重複載入。若強匯入成功而 weak 失敗，證明目前匯入策略需要修正，不代表正式安裝或核心缺席 fallback 已解決。
+
 ## 已確認需求（三輪訪談）
 
 ### 2026-12-06：專用唯讀橋接 v6（主機驗證、裝置 staging）
