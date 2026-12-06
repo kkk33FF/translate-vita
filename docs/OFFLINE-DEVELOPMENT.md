@@ -47,6 +47,13 @@
 - 使用者裝置原 `ux0:data/vitatranslate-network.bin` 391 B 既有格式驗證通過；在 M4 私有暫存目錄以原 `plugin_pairing.personalize` 原樣套入 I2b-2 通用候選，暫存目錄自動移除，未記錄或提交 pairing 內容，未改既有設定。上傳到 `.i2-next.suprx`、獨立 SHA 驗證；再次確認無遊戲 PID，原檔移至 `ux0:data/vitatranslate_offline_trial.v6a-prev.suprx` 並驗證舊 SHA256 `e39b361c111de340bed7e8f3d217d0351a63a592fa8978fe2ccc60035b4a7977`，候選移至原 active path，2020050 bytes、SHA256 `e60f6e209a4cdfa6cea04c252da061b11e5efb38129cf2919927419f6fb35e19` 驗證成功（私人配對後的本機測試產物，非公開發佈）。未修改 taiHEN、broker、其他遊戲、資料庫、桌面正式版、Vita Tailnet，不重開機，不遠端啟動或操作遊戲。原 V6a 保留回退。
 - 下一步由使用者手動開啟 PCSG01157 並進入有台詞畫面，截圖驗證本機及 AI 按鈕、中文字幕；未證明實際 broker 存活、中文渲染、AI 連線或穩定性。若無畫面或 GPU crash 先觀察並回退，不強制重開或重載核心。電量畫面 29%，建議接電測試。
 
+## 2026-12-06：I2c 首次畫面與框選追加需求、診斷候選
+
+- 使用者推進台詞後，Agent Bridge 確認 PID 非零、960x544，截圖 `/tmp/vt-i2-now.png`（M4）顯示雙按鈕與「ねぇ、待って～！」，本機按鈕顯示不可用，無已知崩潰。兩個 selection 32 bytes、index.sqlite 9347072 bytes 仍存在；原 `psv_translate_capture_v08.log` 不存在，無當前初始化錯誤細節。不能從不可用判斷 broker 是否缺席或 Hook/DB/記憶體問題，不能聲稱離線已成功。保持當前程序與核心不動。
+- 使用者追加 AI 框選需求：已記錄於正式需求。原 menu_action 全畫面清零座標；改為保存 rectangle、獨立 `use_region`、`layout_capture` 產生當次 capture 的局部副本。三個設定按鈕「使用框選／全畫面／重新框選」，已有框選可直接重用，重畫才覆蓋；取消保留。沿用 VTS3 每遊戲保存座標（不需更新 desktop），模式目前僅會話內、重啟有保存座標則恢復框選；離線設定持久化後續實作。現已被舊版清掉的座標無法憑空恢復。host layout regression 驗證 full→region 原座標及重框，八組回歸 PASS。
+- 本機初始化失敗分類：`HD_MEMORY`、`HD_CORE`、`HD_PACK`、`HD_DB`、`HD_SITE`、`HD_QUERY`、`HD_LOCK`，按鈕顯示具體類別，設定底部顯示 8 位 hex 錯誤碼。弱 stub 未連結改 `VTB_NOT_LINKED=-108`，與 broker DENIED 區分；`HD_CORE` 也包含 broker 開啟拒絕等其他錯誤，以 detail 區分。故障實際根因仍待下一次啟動診斷。沒有擅自重載核心或改權限。第一次 build vita-elf-create SCE metadata 與 segment 1 overlap，新增 linker `__sce_headroom=0x1000` 後完整 ELF/VELF/FSELF 與合成 pairing round-trip PASS，仍有既有 wchar_t/GNU-stack warnings。
+- 候選通用檔 2024254 B SHA256 `df608606001bb3810eed379a967120e270bd916f8314710886ea39c28f3931da`。用原配對設定私有個人化後已上傳獨立 `ux0:data/vitatranslate_offline_trial.i2diag-next.suprx`，2024254 B SHA256 `b60b3150baf2e098c5421ea86b126765f9dca7779f7a606edda8f84b59478aa1`，裝置端 SHA 驗證成功；當前 active I2c SHA `e60f6e209a4cdfa6cea04c252da061b11e5efb38129cf2919927419f6fb35e19` 未改，V6a 回退保留。等使用者正常退出遊戲後再可逆交換，無需重開機。此輪未測實機新框選流程或定位初始化根因，未改 taiHEN/翻譯包/desktop assets/main/README/release。
+
 ## 已確認需求（三輪訪談）
 
 ### 2026-12-06：專用唯讀橋接 v6（主機驗證、裝置 staging）
