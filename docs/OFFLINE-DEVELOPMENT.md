@@ -32,6 +32,15 @@
 - `bash translation-plugin/native-capture/test_hybrid_local.sh`：ASan/UBSan，真實 Unifont glyph 像素比對、中文/日文/英數混合、縮放、CRLF、四頁截斷、缺字、非法 UTF-8、短 buffer、provider error、5,346 組尺寸/字級 PASS。真實本機 SQLite 合成索引→native bitmap→共用 panel PASS（模擬 game_open ready，非實機 broker）：精確、手動重查、AI completion、miss、舊包票據拒絕。`test_hybrid.sh` 七組回歸 PASS。ARM 三個 object 以 VitaSDK image `041d18c85aa5`、原 embedded SQLite header、`-Wall -Wextra -Werror` 編譯 PASS：renderer 1166 B、adapter 330 B、font provider 988037 B，無新增 data/bss。初次下載普通 hex 名稱 404，改官方 all hex；初次 host fixture mkdtemp 宣告及 ARM sqlite header 設定已修正重跑通過。
 - I2b 尚未完成：下一步為真正獨立 Hook worker lifecycle、弱 broker import、合併 SQLite/BearSSL/Rubi symbols、兩個按鈕與狀態/reflow、清屏只覆蓋 framebuffer copy，完整 plugin 連結後再安排單一安全實機測試。當前只證明主機 pipeline 與 ARM object 編譯，未連入遊戲插件、未證明 PSV 中文實際渲染或 RAM/效能/休眠。PSV、原 manager/desktop assets、README、GitHub main/release 未改、不 push。
 
+## 2026-12-06：I2b-2 第一個完整雙引擎候選（ARM 已連結，未部署）
+
+- `native-capture/main.c` 在開發限定 `VTH_OFFLINE_TRIAL` 下真正建立獨立 64 KiB stack Hook worker，僅 PCSG01157、已驗證 01.01 指紋、已選包、broker 與記憶體檢查通過時啟用。worker 獨自持有 SQLite heap/session、capture polling、文本及獨立 1bpp staging；每 30ms 輪詢，解碼去重、同來源 ticket、查詢後再次 poll 避免已知過期台詞；AI/Hook 共用 panel/lock 與單一 display/touch hook。Hook 不觸發任何 AI 或網路。低記憶體離開本機 worker、保留 AI，停止由 broker owner 關閉 DB；顯示鎖、觸控鎖不跨查詢/字形生成。仍待實機驗證實際並行、效能、teardown 競態。
+- 第二按鈕以既有 AI 拖曳錨點定位，左右相隔 72px，保持原 AI 與齒輪操作，短按本機查詢，長按循環 auto/manual/pause；顯示待台詞、模式、未收錄或不可用。暫為單包、記憶體內設定、共用錨點；非最終遊戲內設定選單，不含 pack switch 或完全關閉後重新啟用。I3/I4 實作管理、持久化、完整 Off、外部規則與 fuzzy。Hook reflow 使用當前已顯示 ticket 及本機譯文，不打 AI API。AI clean capture 在 framebuffer copy 完成後、網路 transmit 前恢復顯示；socket 初始化仍在前置階段，實機清屏持續時間未測。
+- `broker_client.c` 新增開發版弱 broker stub 呼叫前 `VJO_IMPORT_READY` 防護，缺服務回 DENIED；鏈結 `libVitaTranslateOfflineBroker_stub_weak.a`，不擅自載入核心。原 V6a 1MiB SQLite heap/2MiB reserve 與 broker ABI 保留。未實機證明 broker 缺席時弱 stub 解析、AI-only 完整功能或錯誤回復。
+- 可重現整合 build 腳本 `native-capture/build_hybrid_trial.sh`：pinned Rubi、V6a SQLite object/broker stub、既有 BearSSL、生成字形及 labels，VitaSDK Docker `041d18c85aa5` 完整 ELF/VELF/FSELF 產生 PASS。`build/integration-i2b/psv_translate_hybrid_trial.suprx` 2020050 bytes SHA256 `2bf3d7b34d10a48756b75899dbce3afdd91e0856e2014168c064c860bac3ed76`；ELF text 1504700、data 9320、bss 445104、total 1959124 bytes（不是實機 RAM；另有動態 heap/stack/network）。連結仍有已知 4-byte/2-byte wchar_t ABI 及 libgcc GNU-stack warnings，非成功實機的證據。`PSV_DESKTOP=1` 不含 offline flag 的 AI-only 回歸完整 ELF build PASS。合成 391-byte pairing 真實 `personalize` round-trip PASS；未使用或輸出真實憑證。
+- ASan/UBSan 八組回歸（含新增 25,116 個按鈕錨點、觸控判定、邊界/隱藏/選單優先）PASS；CJK/SQLite 兩組 PASS（5,346 geometry、真 SQLite 到 bitmap）。尚未實機測試，未上傳 candidate、未替換 V6a、未改 taiHEN 或其他 app/desktop assets/main/README/release，不 push。
+- I2c 首次實機計畫：先確認使用者正常關閉遊戲而非只按 PS 回主畫面、broker 仍載入、實際 active plugin 路徑/hash 及只有一份 user plugin；原 V6a 可逆保留、候選與配對來源分開，僅更新已確認的目標試驗入口，禁止雙重 renderer。不需重匯 64098 rows 或預先重開機。以畫面觀察兩個按鈕/完整中文譯文、自動/手動/暫停/拖曳縮放、純離線，以及已有可用配對時的 AI 手動並行。若無網路配對或無法讀取憑證，先驗本機；不猜測/更改帳號資訊。若 GPU crash/黑屏/無回應立刻停止、保留證據、回退，不反覆安裝或宣稱已成功。第一輪不測熱卸載，正常遊戲退出後再驗證回收。I2 尚未完成實機門檻。
+
 ## 已確認需求（三輪訪談）
 
 ### 2026-12-06：專用唯讀橋接 v6（主機驗證、裝置 staging）
