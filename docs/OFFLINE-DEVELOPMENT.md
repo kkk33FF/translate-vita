@@ -41,6 +41,12 @@
 - ASan/UBSan 八組回歸（含新增 25,116 個按鈕錨點、觸控判定、邊界/隱藏/選單優先）PASS；CJK/SQLite 兩組 PASS（5,346 geometry、真 SQLite 到 bitmap）。尚未實機測試，未上傳 candidate、未替換 V6a、未改 taiHEN 或其他 app/desktop assets/main/README/release，不 push。
 - I2c 首次實機計畫：先確認使用者正常關閉遊戲而非只按 PS 回主畫面、broker 仍載入、實際 active plugin 路徑/hash 及只有一份 user plugin；原 V6a 可逆保留、候選與配對來源分開，僅更新已確認的目標試驗入口，禁止雙重 renderer。不需重匯 64098 rows 或預先重開機。以畫面觀察兩個按鈕/完整中文譯文、自動/手動/暫停/拖曳縮放、純離線，以及已有可用配對時的 AI 手動並行。若無網路配對或無法讀取憑證，先驗本機；不猜測/更改帳號資訊。若 GPU crash/黑屏/無回應立刻停止、保留證據、回退，不反覆安裝或宣稱已成功。第一輪不測熱卸載，正常遊戲退出後再驗證回收。I2 尚未完成實機門檻。
 
+## 2026-12-06 22:50：I2c 可逆實機部署，等待首次正常遊戲啟動
+
+- 使用者已關閉遊戲；Agent Bridge status app=80029001 PID 0、LiveArea 截圖確認。`ur0:tai/config.txt` 實際只有 *PCSG01157 指向 `ux0:data/vitatranslate_offline_trial.suprx`，無第二個相同遊戲插件；ux0:tai/config.txt 是目錄，未動。核心檔 `ux0:data/vitatranslate_offline_broker.v6a.skprx` 7408 B、SHA256 `bf62144218af4c71712e3c5a3755a629b256a57c9952e39881f35b7c4a0a0836` 不變；是否仍在核心記憶體中待遊戲啟動驗證，不重複載入。
+- 使用者裝置原 `ux0:data/vitatranslate-network.bin` 391 B 既有格式驗證通過；在 M4 私有暫存目錄以原 `plugin_pairing.personalize` 原樣套入 I2b-2 通用候選，暫存目錄自動移除，未記錄或提交 pairing 內容，未改既有設定。上傳到 `.i2-next.suprx`、獨立 SHA 驗證；再次確認無遊戲 PID，原檔移至 `ux0:data/vitatranslate_offline_trial.v6a-prev.suprx` 並驗證舊 SHA256 `e39b361c111de340bed7e8f3d217d0351a63a592fa8978fe2ccc60035b4a7977`，候選移至原 active path，2020050 bytes、SHA256 `e60f6e209a4cdfa6cea04c252da061b11e5efb38129cf2919927419f6fb35e19` 驗證成功（私人配對後的本機測試產物，非公開發佈）。未修改 taiHEN、broker、其他遊戲、資料庫、桌面正式版、Vita Tailnet，不重開機，不遠端啟動或操作遊戲。原 V6a 保留回退。
+- 下一步由使用者手動開啟 PCSG01157 並進入有台詞畫面，截圖驗證本機及 AI 按鈕、中文字幕；未證明實際 broker 存活、中文渲染、AI 連線或穩定性。若無畫面或 GPU crash 先觀察並回退，不強制重開或重載核心。電量畫面 29%，建議接電測試。
+
 ## 已確認需求（三輪訪談）
 
 ### 2026-12-06：專用唯讀橋接 v6（主機驗證、裝置 staging）
