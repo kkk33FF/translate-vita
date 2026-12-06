@@ -64,6 +64,12 @@
 - 強連結實機對照失敗：使用者啟動遊戲後回報插件消失，Agent Bridge PID `0x088E24A7`、960x544，M4 `/tmp/vt-i2strong-now.png` 顯示台詞「本当？」且兩個浮動按鈕皆不見，遊戲未見崩潰。再次核對 active SHA `bb5ce677...`、弱版回退 SHA `b60b3150...`、taiHEN *PCSG01157 路徑正確；VTBL00001 loader 及 7408 B broker payload 仍存在。與弱版 -108 相符，懷疑核心 export 缺席/解析失敗，但不等於已證明核心未載入。現有 Agent Bridge 沒有經驗證的核心 module-list API；不可盲目重複載入 broker。當前遊戲仍運行，不替換 live plugin；下一步正常退出後回退已知顯示雙按鈕的弱診斷版，若要確立核心初始狀態，安排一次使用者同意的乾淨重啟及 loader 單次載入（非反覆重啟）。未改裝置、未操作其他專案、未 push。
 - 使用者關閉遊戲後確認 PID 0；已將失敗強連結版移至 `ux0:data/vitatranslate_offline_trial.i2strong-failed.suprx`，原弱診斷版恢復至 active `ux0:data/vitatranslate_offline_trial.suprx`，雙方 SHA 分別 `bb5ce677...`、`b60b3150...` 核對成功。V6a 保留。沒有重啟或重新載入核心；回退版包含框選修正及診斷，但不包含尚未實機驗證的 Skip quiet gate，後者仍保留在分支。下一步請使用者同意一次乾淨重啟、再單次載入已驗證 broker 以排除核心是否存活的歧義。
 
+## 2026-12-06：I2c 弱連結整合版首次實機中文字幕成功
+
+- 使用者完成一次乾淨重啟，Agent Bridge shell PID 由 0x00011D3F 變為 0x00011D51，無遊戲 PID。核對 V6a broker 檔與 VTBL00001 內附 payload 均為 7408 bytes、SHA256 `bf62144218af4c71712e3c5a3755a629b256a57c9952e39881f35b7c4a0a0836`；taiHEN 無 broker 自動載入項。使用者手動按 START 一次後退出 loader（未取得 loader 成功訊息截圖），正常啟動遊戲。未再次載入核心。active 弱診斷版 SHA256 `b60b3150baf2e098c5421ea86b126765f9dca7779f7a606edda8f84b59478aa1` 核對成功。
+- 使用者回報遊戲自動載入台詞穩定；Agent Bridge PID 0x000820F3、960x544，M4 截圖 `/tmp/vt-i2-success.png` 確認本機按鈕綠色「自動」、AI 按鈕及齒輪正常、共用字幕框呈現與日文「あっ、詩紋くん。おはよう。」相符的中文譯文。首次完整弱連結整合版 Hook→broker→SQLite→本機中文 bitmap→原字幕框實機成功。此結果證明弱連結可以在核心可用時正常運作，不代表先前核心失效的根因已確定。
+- 保留當前成功候選，不換檔、不重啟。注意目前實機回退版尚無新加的 90ms Skip gate，但有 bounded latest-only capture、去重、獨立 worker、查詢後重新 poll。先做短時間 3–5 秒 Skip、停止並觀察最新台詞、再手動推進一次；若畫面卡住、崩潰、持續舊字幕則立即停止並記錄。之後同一成功基準驗證 AI 手動交錯、框選/全畫面切換、字幕拖曳縮放、手動/暫停；再建置預設 weak 的 Skip gate 版，避免為測試而重新載入核心。實機 Skip、AI API 並行、純離線、休眠、效能與正式 VPK 安裝仍未通過驗收，I2 尚未完全完成。未修改裝置或正式版。
+
 ## 已確認需求（三輪訪談）
 
 ### 2026-12-06：專用唯讀橋接 v6（主機驗證、裝置 staging）
