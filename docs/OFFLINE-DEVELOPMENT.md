@@ -53,6 +53,7 @@
 - 使用者追加 AI 框選需求：已記錄於正式需求。原 menu_action 全畫面清零座標；改為保存 rectangle、獨立 `use_region`、`layout_capture` 產生當次 capture 的局部副本。三個設定按鈕「使用框選／全畫面／重新框選」，已有框選可直接重用，重畫才覆蓋；取消保留。沿用 VTS3 每遊戲保存座標（不需更新 desktop），模式目前僅會話內、重啟有保存座標則恢復框選；離線設定持久化後續實作。現已被舊版清掉的座標無法憑空恢復。host layout regression 驗證 full→region 原座標及重框，八組回歸 PASS。
 - 本機初始化失敗分類：`HD_MEMORY`、`HD_CORE`、`HD_PACK`、`HD_DB`、`HD_SITE`、`HD_QUERY`、`HD_LOCK`，按鈕顯示具體類別，設定底部顯示 8 位 hex 錯誤碼。弱 stub 未連結改 `VTB_NOT_LINKED=-108`，與 broker DENIED 區分；`HD_CORE` 也包含 broker 開啟拒絕等其他錯誤，以 detail 區分。故障實際根因仍待下一次啟動診斷。沒有擅自重載核心或改權限。第一次 build vita-elf-create SCE metadata 與 segment 1 overlap，新增 linker `__sce_headroom=0x1000` 後完整 ELF/VELF/FSELF 與合成 pairing round-trip PASS，仍有既有 wchar_t/GNU-stack warnings。
 - 候選通用檔 2024254 B SHA256 `df608606001bb3810eed379a967120e270bd916f8314710886ea39c28f3931da`。用原配對設定私有個人化後已上傳獨立 `ux0:data/vitatranslate_offline_trial.i2diag-next.suprx`，2024254 B SHA256 `b60b3150baf2e098c5421ea86b126765f9dca7779f7a606edda8f84b59478aa1`，裝置端 SHA 驗證成功；當前 active I2c SHA `e60f6e209a4cdfa6cea04c252da061b11e5efb38129cf2919927419f6fb35e19` 未改，V6a 回退保留。等使用者正常退出遊戲後再可逆交換，無需重開機。此輪未測實機新框選流程或定位初始化根因，未改 taiHEN/翻譯包/desktop assets/main/README/release。
+- 使用者確認遊戲關閉後，Agent Bridge status PID 0 再次確認。將舊 I2c active 移至 `ux0:data/vitatranslate_offline_trial.i2-prev.suprx` 並核對原 SHA，再將診斷候選移至原 active path `ux0:data/vitatranslate_offline_trial.suprx`，確認 2024254 B 候選 SHA `b60b3150baf2e098c5421ea86b126765f9dca7779f7a606edda8f84b59478aa1`。V6a 保留；未更改 taiHEN、核心或資料包，未啟動遊戲。等待使用者正常開啟後截圖觀察具體錯誤類別與設定頁 hex detail；新框選功能尚待實機驗證。
 
 ## 已確認需求（三輪訪談）
 
