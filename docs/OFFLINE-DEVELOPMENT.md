@@ -6,6 +6,12 @@
 
 本文件是本項目的持續開發紀錄。每次工作後更新實際完成項目、決策、來源版本與授權、測試結果、未解問題及下一步。未驗證的假設不得標為完成。
 
+## 2026-12-07：免手動清核心的版本化更新
+
+- 基準 `8bd4452`。使用者要求往後可覆蓋安裝 VPK，不需要自行刪除已安裝核心及插件。整合建置依 generic plugin/broker 的 SHA-256 摘要自動產生 16 位 hex release ID；新版本使用不可變的 `psv_translate_capture_r<ID>[-offline].suprx` / `vitatranslate_offline_broker_r<ID>.skprx`。完整驗證新檔案後才使用既有備份/設定遷移流程，並要求重啟；不就地覆蓋舊核心。已選用的遊戲（含暫時不在掃描清單的遊戲）遷移自有路徑，其他插件內容不變。相同 binary pair 重裝具冪等性；本版中斷的 payload staging 可重試。舊二進位及 config 備份保留，尚未自動清理歷史版本。
+- 原 v11 配對資料位置不變；新版 generic plugin 可讀既有有效配對，不再以 KEEP_AI 方式重用舊插件。無配對或有效配對時均可部署 generic，部分/無效配對仍拒絕。保留原有資料庫、來源、索引、Hook 規則及 AI 行為。此改動不處理不同 Hook archive revision 的更新或異常 config transaction 的自動復原。
+- 六個 manager host tests（含 `test_release_upgrade.c`）ASan/UBSan 通過；ARM 完整 manager link/VPK 驗證成功，沿用完全相同的 Beta 2 plugin、broker、profiles；ID `fc3c99520134e34d`，新版 VPK SHA256 `a4ae346b87ee2018220bd0ca17e1db6c248802e78decff45f0d53247682e8011`。generic/合成配對匯出通過；更新本地 `desktop-assets/VitaTranslate.vpk`。尚未實機測試舊版覆蓋升級、重啟與異常中斷，未提交/發佈或部署到 PSV。
+
 ## 2026-12-07：LunaTranslator 相似度匹配（公開測試版）
 
 - 基準 `c294ad4`；保留精確/正規化匹配，替換單假名模糊匹配。參考 LunaTranslator `dc5a96b45dc7397ba4127c50d5c9b73855c9de77` 的 `premt.py`、`tools.cpp`（RapidFuzz normalized Levenshtein）；獨立 C 實作，未複製其原始碼或引入新函式庫。以 Unicode codepoint 計算，50–100% 可調整、原開關預設保持關閉、開啟預設 85%。同分異譯拒絕；有界候選、DP、SQLite VM budget；未完成搜尋不回傳部分最佳解。
