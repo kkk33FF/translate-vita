@@ -6,6 +6,11 @@
 
 本文件是本項目的持續開發紀錄。每次工作後更新實際完成項目、決策、來源版本與授權、測試結果、未解問題及下一步。未驗證的假設不得標為完成。
 
+## 2026-12-07：遊戲內即時模糊匹配設定（Beta 4）
+
+- 基準 `c9700a1`。遊戲齒輪增加關/50–100% 的 5% 步進相似度設定，從關按加號為85%。Hook 可用時立即取消舊門檻待完成的 ticket，由單一 Hook worker 以新門檻重查當前台詞，不阻塞觸控或渲染線程，不變更檢索演算法。每遊戲透過既有雙槽 prefs broker 保存；VTL3 長度不變，原固定 opacity=100 欄位高位編碼相似度覆寫，舊記錄可讀，管理器 policy generation 更新後以管理器為準。管理器顯示當前有效覆寫。降級舊 broker 不理解有覆寫的 prefs，須保留舊設定備份。
+- 觸控目標、broker prefs roundtrip/舊格式/範圍、catalog generation 覆寫測試均通過 ASan/UBSan；VitaSDK ARM 全套編譯、VPK 檔案與兩組合成配對 SDK byte comparison 通過。ID `6058a2322cf497d3`，VPK SHA256 `8a18b096820267a17debf6e2783833fe37909b53974e25b07c86a62b5a849681`；舊版 link warnings 仍存在。未實機驗證 UI、即時查詢、保存與升級。未修改 Hook 規則、索引格式或 AI 行為。
+
 ## 2026-12-07：免手動清核心的版本化更新
 
 - 基準 `8bd4452`。使用者要求往後可覆蓋安裝 VPK，不需要自行刪除已安裝核心及插件。整合建置依 generic plugin/broker 的 SHA-256 摘要自動產生 16 位 hex release ID；新版本使用不可變的 `psv_translate_capture_r<ID>[-offline].suprx` / `vitatranslate_offline_broker_r<ID>.skprx`。完整驗證新檔案後才使用既有備份/設定遷移流程，並要求重啟；不就地覆蓋舊核心。已選用的遊戲（含暫時不在掃描清單的遊戲）遷移自有路徑，其他插件內容不變。相同 binary pair 重裝具冪等性；本版中斷的 payload staging 可重試。舊二進位及 config 備份保留，尚未自動清理歷史版本。
