@@ -6,6 +6,13 @@
 
 本文件是本項目的持續開發紀錄。每次工作後更新實際完成項目、決策、來源版本與授權、測試結果、未解問題及下一步。未驗證的假設不得標為完成。
 
+## 2026-12-07：LunaTranslator 相似度匹配（公開測試版）
+
+- 基準 `c294ad4`；保留精確/正規化匹配，替換單假名模糊匹配。參考 LunaTranslator `dc5a96b45dc7397ba4127c50d5c9b73855c9de77` 的 `premt.py`、`tools.cpp`（RapidFuzz normalized Levenshtein）；獨立 C 實作，未複製其原始碼或引入新函式庫。以 Unicode codepoint 計算，50–100% 可調整、原開關預設保持關閉、開啟預設 85%。同分異譯拒絕；有界候選、DP、SQLite VM budget；未完成搜尋不回傳部分最佳解。
+- 新索引使用 SQLite length(src) covering index；現有 normalized 索引可讀、無需重建，但可能較慢或碰到上限。無 normalized 表的早期索引仍僅精確。舊 VTP2 設定 0/1 可讀，新百分比需新版 manager/broker/plugin 同步；保留 v11 安裝路徑和配對資料，安裝前需退出遊戲，舊 v11 plugin/core 衝突須先安全移除設定及舊二進位、重啟；不要刪除翻譯包或個人配對檔。
+- 主機測試：18 萬次 reference metric 對照；RE:VICE[D] 23,229/23,229 原文匹配，實際 Rubi hook fixture 換行案例在 80% 通過；300 筆合成擾動於 80% 恢復 291，85% 恢復 277，未觀察錯譯。另保留 200 筆缺失原文測試，80% 有 8 筆不同譯文、85% 有 3 筆、90% 有 1 筆。測試資料僅本地保存，不散布。ASan/UBSan matching/import/service/catalog/broker、host index、Python desktop 測試通過。硬體效能尚未驗證。
+- ARM 完整建置：既有 VitaSDK image `041d18c85aa5`，Rubi pin 及 archive hash 見 `HOOK-PROFILES.md`；SQLite 3.54.1 由 `scripts/build_host_index.py` 驗證，BearSSL 0.6 官方 tar.gz SHA256 `6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14`，Unifont 16.0.04 來源 hash 見 notices。生成 labels、hybrid font、profile catalog，`build_broker.sh`、`build_hybrid_trial.sh`、`build_integrated_preview.sh`；`VT_RELEASE_RC/PRE1/PRE2/PRE3=1`，SQLite flags 同 `offline-manager/build.sh` 加 `SQLITE_ENABLE_MEMSYS5`，lookup 加 `-fshort-wchar -DSQLITE_OMIT_LOCALTIME`；BearSSL `-Os -fno-builtin -ffunction-sections -fdata-sections`。Link 成功，既有 freestanding toolchain 有 wchar-width/GNU-stack warnings，未實機驗證。公開 VPK SHA256 `8ce9b4bc378558c5ce72622613637055b4ccc4f6e65a2ddf58897cdb5e59d3fe`，內含新 manager/plugin/broker、釘選 profiles，無個人配對；兩個 dummy pairing 與 VitaSDK 輸出逐 byte 一致。原 README 不改。既有授權稽核限制見 `LICENSE-AUDIT.md`，不是新增授權認證。
+
 ## 2026-12-06：整合需求定版（I0）
 
 - 使用者完成十題整合訪談，正式採統一遊戲管理及單一完整 VPK；完整決策、行為、開發順序及驗收門檻寫入 `docs/INTEGRATION-REQUIREMENTS.md`，並更新 `AGENTS.md`，原獨立 App 計畫標為歷史。GitHub main `b88fa31...` 經 `git ls-remote` 確認等於本機基準；AI capture/manager/README 未變更。實機成功基準 `41d9725` 保留。現行 PSV 仍運行 V6a，不觸碰裝置或正式版；I1 先建立可驗證的字幕仲裁與雙引擎狀態契約。
